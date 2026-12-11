@@ -30,8 +30,9 @@ use windows_service::service_control_handler::{self, ServiceControlHandlerResult
 use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 use windows_service::{define_windows_service, service_dispatcher};
 
-use crate::i18n::Msg;
+use crate::i18n::{self, Msg};
 use crate::log::ActionLog;
+use crate::sys::ports::Kept;
 
 /// No session is on the screen: nobody has signed in yet, or the computer is switching between users.
 const NO_SESSION: u32 = u32::MAX;
@@ -111,6 +112,8 @@ fn serve(log: &ActionLog) -> Result<()> {
     };
     status.set_service_status(report(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SESSION_CHANGE))?;
     log.add(Msg::new("ev.service_started"), true);
+    // Before any worker listens on them
+    keep_ports(log);
 
     let mut worker: Option<Worker> = None;
     // The same failure every two seconds is one thing to know, not a hundred lines of log
@@ -178,6 +181,18 @@ fn serve(log: &ActionLog) -> Result<()> {
     log.add(Msg::new("ev.service_stopped"), true);
     status.set_service_status(report(ServiceState::Stopped, ServiceControlAccept::empty()))?;
     Ok(())
+}
+
+/// Sets the panel's port and cloudflared's aside in Windows (sys/ports.rs). Tried at every start, so a port
+/// Windows held at one start is set aside at a later one; the log hears when one is new or fails.
+fn keep_ports(log: &ActionLog) {
+    for port in [crate::config::load().port, crate::brand::METRICS] {
+        match crate::sys::ports::keep(port) {
+            Ok(Kept::Already) => {}
+            Ok(Kept::Now) => log.add(Msg::new("ev.port_kept").with("port", port), true),
+            Err(e) => log.add(Msg::new("ev.port_not_kept").with("port", port).with("why", i18n::from_error(&e)), false),
+        }
+    }
 }
 
 /// Why nothing answered the control window: what Windows says about the service, and the last thing the

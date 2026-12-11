@@ -472,6 +472,10 @@ $selfSource = if ($PSCommandPath) { [IO.File]::ReadAllText($PSCommandPath) } els
         Stop-Under $dir
         Stop-Under $data
         & netsh advfirewall firewall delete rule name="$rule" | Out-Null
+        # The panel's port and cloudflared's, which StrCu set aside in Windows as it started (src/sys/ports.rs)
+        foreach ($p in (Panel-Port), 8092) {
+            & netsh int ipv4 delete excludedportrange protocol=tcp startport=$p numberofports=1 store=persistent | Out-Null
+        }
         Remove-Item -Path $appKey -Recurse -Force -ErrorAction SilentlyContinue
         foreach ($d in $dir, $data) {
             if (Test-Path $d) {

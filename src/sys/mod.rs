@@ -9,6 +9,7 @@ pub mod icons;
 pub mod input;
 pub mod instance;
 pub mod net;
+pub mod ports;
 pub mod power;
 pub mod proc;
 pub mod screen;

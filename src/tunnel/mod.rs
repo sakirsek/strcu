@@ -11,10 +11,13 @@
 
 mod update;
 
+use std::io::{Read, Seek, SeekFrom};
+use std::net::{Ipv4Addr, TcpListener};
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context, Result, bail};
@@ -54,9 +57,22 @@ fn accepted() -> Vec<Known> {
     update::taken().into_iter().chain(Some(pinned())).collect()
 }
 
-/// Where cloudflared reports its state; the address is built once, from brand.rs.
+/// The port cloudflared reports its state on: StrCu's own (brand.rs), unless that was taken when cloudflared
+/// started (`free_port`).
+static METRICS_PORT: AtomicU16 = AtomicU16::new(crate::brand::METRICS);
+
+/// Where cloudflared reports its state.
 fn metrics() -> String {
-    format!("127.0.0.1:{}", crate::brand::METRICS)
+    format!("127.0.0.1:{}", METRICS_PORT.load(Ordering::Relaxed))
+}
+
+/// `wanted` when nothing has it, or else a port Windows has free. Another program listening on StrCu's port, or
+/// Windows holding it, would otherwise stop cloudflared at every start. Let go at once, for cloudflared to take.
+fn free_port(wanted: u16) -> u16 {
+    [wanted, 0]
+        .into_iter()
+        .find_map(|p| TcpListener::bind((Ipv4Addr::LOCALHOST, p)).and_then(|l| l.local_addr()).ok())
+        .map_or(wanted, |a| a.port())
 }
 
 /// Beside the program (for a build run by hand, beside that one, which is that person's own anyway).
@@ -252,11 +268,33 @@ impl Tunnel {
         self.child.id()
     }
 
-    /// Why cloudflared stopped, once it has.
+    /// Why cloudflared stopped, once it has: the last error it logged, or where its log is. The log is closed
+    /// to everyone but administrators, so an exit code alone would leave the window and the panel guessing.
     pub fn exited(&mut self) -> Option<Msg> {
-        let status = self.child.try_wait().ok()??;
-        Some(Msg::new("err.cloudflared_exited").with("status", status.to_string()).with("log", log_path().display().to_string()))
+        let status = self.child.try_wait().ok()??.to_string();
+        Some(match log_tail().as_deref().and_then(last_error) {
+            Some(why) => Msg::new("err.cloudflared_failed").with("status", status).with("why", why),
+            None => Msg::new("err.cloudflared_exited").with("status", status).with("log", log_path().display().to_string()),
+        })
     }
+}
+
+/// The end of cloudflared's log; a tunnel that ran for days can leave a long one.
+fn log_tail() -> Option<String> {
+    let mut file = std::fs::File::open(log_path()).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(64 << 10))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The last error in cloudflared's log, without the time in front of it.
+fn last_error(log: &str) -> Option<String> {
+    let line = log.lines().rev().find_map(|l| l.split_once(" ERR ").map(|(_, said)| said))?;
+    let line: String = line.chars().filter(|c| !c.is_control()).take(300).collect();
+    let line = line.trim();
+    (!line.is_empty()).then(|| line.to_string())
 }
 
 /// Starts cloudflared and returns at once; the caller watches `connected` and `exited` (the window does, while
@@ -266,6 +304,7 @@ pub fn spawn_with(token: &str) -> Result<Tunnel> {
     // Held until it has started: nothing can change the file between the reading and the running
     let _held = verified(&exe)?;
     let log = std::fs::File::create(log_path())?;
+    METRICS_PORT.store(free_port(crate::brand::METRICS), Ordering::Relaxed);
     let starting = crate::agent::STARTING.lock().unwrap();
     // Its own updater stays off: StrCu takes a new version only once it has checked it (update.rs)
     let child = Command::new(&exe)
@@ -325,6 +364,37 @@ mod tests {
         assert_eq!(found.as_deref(), Some("tunnel-id"));
         assert!(tunnel_id("cloudflared.exe").is_none());
         assert!(tunnel_id(&base64::engine::general_purpose::STANDARD.encode(r#"{"t":"x"}"#)).is_none());
+    }
+
+    #[test]
+    fn cloudflared_reports_elsewhere_when_its_port_is_taken() {
+        // A port another program listens on, as one on 8092 would
+        let taken = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = taken.local_addr().unwrap().port();
+        let other = free_port(port);
+        assert_ne!(other, port);
+        // What it hands over is free for cloudflared to take
+        drop(TcpListener::bind((Ipv4Addr::LOCALHOST, other)).unwrap());
+        // Let go, StrCu's own port is used again
+        drop(taken);
+        assert_eq!(free_port(port), port);
+    }
+
+    #[test]
+    fn the_reason_cloudflared_gives() {
+        let log = "2026-12-11T01:36:01Z INF Starting tunnel tunnelID=1c167550\n\
+                   2026-12-11T01:36:01Z ERR Error opening metrics server listener error=\"listen tcp 127.0.0.1:8092: \
+                   bind: An attempt was made to access a socket in a way forbidden by its access permissions.\"\r\n\
+                   2026-12-11T01:36:01Z INF Tunnel server stopped\n";
+        let why = last_error(log).unwrap();
+        assert!(why.starts_with("Error opening metrics server listener error=\"listen tcp 127.0.0.1:8092"), "{why}");
+        assert!(why.ends_with("permissions.\""), "{why:?}");
+        // Nothing went wrong, or nothing was written at all: the log's place is shown instead
+        assert_eq!(last_error("2026-12-11T01:36:01Z INF Registered tunnel connection\n"), None);
+        assert_eq!(last_error(""), None);
+        assert_eq!(last_error("2026-12-11T01:36:01Z ERR   \n"), None);
+        // A very long one is cut short
+        assert_eq!(last_error(&format!("t ERR {}", "a".repeat(1000))).unwrap().len(), 300);
     }
 
     fn temp(name: &str) -> PathBuf {

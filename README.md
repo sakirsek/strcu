@@ -322,6 +322,12 @@ is requested; adding a key requires the panel password instead.
 The port is held for StrCu alone (`SO_EXCLUSIVEADDRUSE`), so no other program can listen on 127.0.0.1 at the
 same port and receive this computer's connections, the tunnel's among them.
 
+Each time it starts, StrCu also has Windows set its two ports aside: the panel's (8765) and the one cloudflared
+reports its state on (8092, reachable from this computer only). Windows then never lends them to other programs, and
+Hyper-V, WSL or Docker cannot reserve them as the computer starts, which on some computers would leave the panel
+or the tunnel down until the next restart. Uninstalling takes them out again. If something else is listening on
+8092 anyway, cloudflared reports on a free port instead.
+
 Browsers let any site open a WebSocket to any address, so the live view's WebSocket accepts only the panel's own
 page (its Origin must match the address): a site open on this computer cannot watch the screen.
 
