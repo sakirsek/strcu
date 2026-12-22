@@ -77,7 +77,8 @@ pub(super) struct ShotQ {
 }
 
 /// The live view as a stream (see `stream`). Browsers do not apply the same-origin rule to WebSockets, so a
-/// site open on this computer could otherwise watch the screen: only the panel's own page may connect.
+/// site open on this computer could otherwise watch the screen: only the panel's own page may connect. It ends
+/// with the sign-in or the paired phone it was opened with.
 pub(super) async fn stream(
     State(st): State<AppState>,
     tap: Option<Extension<Tap>>,
@@ -97,7 +98,9 @@ pub(super) async fn stream(
     }
     let kick = st.kick.subscribe();
     let tap = tap.map(|t| t.0);
-    ws.max_message_size(4096).on_upgrade(move |sock| crate::stream::run(sock, kick, tap))
+    let who = st.who(&headers);
+    let still_in = move || who.as_deref().is_some_and(|w| st.still_in(w));
+    ws.max_message_size(4096).on_upgrade(move |sock| crate::stream::run(sock, kick, tap, still_in))
 }
 
 pub(super) async fn shot(State(st): State<AppState>, Query(q): Query<ShotQ>) -> ApiResult<Response> {

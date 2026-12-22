@@ -48,6 +48,8 @@ const IDLE: Duration = Duration::from_millis(500);
 const QUIET: Duration = Duration::from_secs(10);
 /// With nothing sent for this long a short message says the picture is current (and keeps the tunnel open).
 const BEAT: Duration = Duration::from_secs(3);
+/// How often a panel that is watching has to still be signed in.
+const STILL_IN: Duration = Duration::from_secs(3);
 /// A frame merges its tiles into at most this many rectangles; more become one around them all.
 const MAX_RECTS: usize = 16;
 
@@ -309,9 +311,10 @@ impl Shooter {
     }
 }
 
-/// Serves one panel until it disconnects. `kick` changes whenever the panel acts (a click, a key...); `tap`
-/// counts what goes each way (usage.rs).
-pub async fn run(ws: WebSocket, mut kick: watch::Receiver<u64>, tap: Option<Tap>) {
+/// Serves one panel until it disconnects or `still_in` says it is no longer let in (signed out, its device
+/// removed, the password changed): a connection is checked when it opens, and this one stays open. `kick`
+/// changes whenever the panel acts (a click, a key...); `tap` counts what goes each way (usage.rs).
+pub async fn run(ws: WebSocket, mut kick: watch::Receiver<u64>, tap: Option<Tap>, still_in: impl Fn() -> bool) {
     let count = |down: usize, up: usize| {
         if let Some(t) = &tap {
             t.down(down);
@@ -324,6 +327,7 @@ pub async fn run(ws: WebSocket, mut kick: watch::Receiver<u64>, tap: Option<Tap>
     let (mut paused, mut in_flight, mut n, mut failing) = (false, 0u32, 0u64, false);
     let now = Instant::now();
     let (mut next, mut busy_until, mut last_sent, mut last_change) = (now, now, now, now);
+    let mut check = tokio::time::interval(STILL_IN);
     loop {
         let can_look = cfg.is_some() && !paused && in_flight < IN_FLIGHT;
         tokio::select! {
@@ -358,6 +362,11 @@ pub async fn run(ws: WebSocket, mut kick: watch::Receiver<u64>, tap: Option<Tap>
                         next = Instant::now();
                     }
                     Err(_) => {}
+                }
+            }
+            _ = check.tick() => {
+                if !still_in() {
+                    break;
                 }
             }
             Ok(()) = kick.changed() => {

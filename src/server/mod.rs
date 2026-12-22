@@ -374,9 +374,9 @@ async fn require_access(State(st): State<AppState>, ConnectInfo(c): ConnectInfo<
 }
 
 impl AppState {
-    /// Whose meter a request counts on: a sign-in or a paired phone; None before sign-in. A browser on this
-    /// computer has one of those like any other, so it has a meter like any other.
-    fn usage_key(&self, _via: &Via, h: &HeaderMap) -> Option<String> {
+    /// Who a request is from: a sign-in or a paired phone; None before sign-in. A browser on this computer has
+    /// one of those like any other. Names the meter it counts on (usage.rs).
+    fn who(&self, h: &HeaderMap) -> Option<String> {
         let cookies = h.get(header::COOKIE).and_then(|v| v.to_str().ok())?;
         if let Some(t) = auth::token_from_cookie(cookies).filter(|t| self.auth.check(t)) {
             return Some(format!("s:{t}"));
@@ -384,8 +384,8 @@ impl AppState {
         auth::cookie(cookies, pair::COOKIE).filter(|c| self.pairing.known(c)).map(|c| format!("d:{c}"))
     }
 
-    /// Whether the sign-in or paired phone a meter belongs to is still there.
-    fn usage_alive(&self, key: &str) -> bool {
+    /// Whether that sign-in or paired phone is still there: not signed out, run out or removed.
+    fn still_in(&self, key: &str) -> bool {
         match key.split_once(':') {
             Some(("s", t)) => self.auth.check(t),
             Some(("d", c)) => self.pairing.known(c),
@@ -397,11 +397,11 @@ impl AppState {
 /// Counts what each phone gets and sends, on its own meter (usage.rs). Requests before sign-in are not counted.
 async fn count_usage(State(st): State<AppState>, mut req: Request, next: Next) -> Response {
     let via = req.extensions().get::<Via>().cloned().unwrap_or(Via::Remote);
-    let Some(key) = st.usage_key(&via, req.headers()) else {
+    let Some(key) = st.who(req.headers()) else {
         return next.run(req).await;
     };
     let way = if via == Via::Remote { Way::Tunnel } else { Way::Home };
-    let tap = Tap::new(st.usage.meter(&key, |k| st.usage_alive(k)), way, usage::kind(req.uri().path()));
+    let tap = Tap::new(st.usage.meter(&key, |k| st.still_in(k)), way, usage::kind(req.uri().path()));
     let body = req.headers().get(header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<usize>().ok());
     tap.up(body.unwrap_or(0));
     req.extensions_mut().insert(tap.clone());
@@ -461,5 +461,31 @@ mod tests {
         let long = "é".repeat(80);
         assert_eq!(short(&long).chars().count(), 60);
         assert!(short(&long).ends_with('…'));
+    }
+
+    #[tokio::test]
+    async fn the_live_view_ends_with_the_sign_in() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let panel = Panel::new().unwrap();
+        let on = panel.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
+        let token = panel.auth().new_session();
+        let mut watching = tokio::net::TcpStream::connect(on.addr).await.unwrap();
+        let ask = format!(
+            "GET /api/stream HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nCookie: {1}={token}\r\nConnection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\r\n",
+            on.addr,
+            auth::COOKIE
+        );
+        watching.write_all(ask.as_bytes()).await.unwrap();
+        let mut buf = [0u8; 1024];
+        let n = watching.read(&mut buf).await.unwrap();
+        assert!(buf[..n].starts_with(b"HTTP/1.1 101"), "{}", String::from_utf8_lossy(&buf[..n]));
+        // Signed in it stays open; no picture was asked for, so none is taken of the screen
+        let more = tokio::time::timeout(Duration::from_secs(1), watching.read(&mut buf)).await;
+        assert!(more.is_err(), "it ended, or said something, while still signed in");
+        panel.auth().logout(&token);
+        let ended = async { while watching.read(&mut buf).await.is_ok_and(|n| n > 0) {} };
+        tokio::time::timeout(Duration::from_secs(8), ended).await.expect("signed out, it still watches");
     }
 }
