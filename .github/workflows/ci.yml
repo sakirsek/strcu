@@ -6,16 +6,20 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v7
-      # The version StrCu is built and tested with; raised on purpose, since a newer Clippy can add lints
-      - uses: dtolnay/rust-toolchain@1.94.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          components: clippy
-      - uses: Swatinem/rust-cache@v2
+          persist-credentials: false
+      # The version StrCu is built and tested with; raised on purpose, since a newer Clippy can add lints
+      - run: rustup toolchain install 1.94.1 --profile minimal --component clippy && rustup default 1.94.1
+        shell: bash
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: install.ps1 is ASCII only
         shell: pwsh
         run: |
@@ -24,4 +28,25 @@ jobs:
             throw 'install.ps1 must be ASCII only'
           }
       - run: cargo clippy --all-targets --locked -- -D warnings
+      # The build that installer changes are tried with (src/brand.rs)
+      - run: cargo clippy --all-targets --locked --features devbuild -- -D warnings
       - run: cargo test --locked
+
+  # The panel's script is one file the compiler only embeds: nothing above would notice a mistake in it
+  panel:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: node --test src/web/panel.test.mjs
+      - name: Every name it uses exists
+        run: |
+          sed -n '/^<script>$/,/^<\/script>$/p' src/web/index.html | sed '1d;$d' > "$RUNNER_TEMP/panel.js"
+          cd "$RUNNER_TEMP"
+          npm install --silent --no-save --ignore-scripts typescript@5.9.3
+          npx tsc --allowJs --checkJs --noEmit --target es2023 --lib es2023,dom,dom.iterable panel.js > found.txt || true
+          grep -q 'panel.js' found.txt
+          # Unknown names, names used too early or defined twice, the wrong number of arguments. The rest of what it
+          # says is about the exact types of page elements, which the script does not spell out
+          ! grep -E 'error TS(2304|2448|2451|2552|2554|2555)' found.txt
