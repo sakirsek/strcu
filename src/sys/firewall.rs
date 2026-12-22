@@ -39,6 +39,7 @@ mod tests {
     fn the_rule_follows_the_port() {
         // Only an administrator may change the firewall: tried on the build server, whose tests run as one
         if !crate::sys::token::elevated() {
+            assert!(std::env::var_os("CI").is_none(), "the build server is where this has to be tried");
             return;
         }
         // A rule of the test's own, for a program that is not there
