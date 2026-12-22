@@ -71,7 +71,7 @@ pub(super) async fn macro_try(State(st): State<AppState>, Json(step): Json<macro
 
 /// The target a click step gets when aimed at this point on Screen.
 pub(super) async fn macro_target(State(st): State<AppState>, Query(p): Query<PointQ>) -> ApiResult<Json<macros::Target>> {
-    Ok(Json(st.worker.run(move |ctx| Ok(macros::target_at(ctx, p.x, p.y))).await?))
+    Ok(Json(st.eyes.run(move |ctx| Ok(macros::target_at(ctx, p.x, p.y))).await?))
 }
 
 pub(super) async fn macro_shot(State(st): State<AppState>, Query(r): Query<MacroReq>) -> ApiResult<Response> {

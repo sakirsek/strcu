@@ -144,7 +144,7 @@ pub(super) struct PointQ {
 
 /// The element under the point (shown in the crosshair card). null if none.
 pub(super) async fn target(State(st): State<AppState>, Query(p): Query<PointQ>) -> ApiResult<Json<Option<uia::Element>>> {
-    Ok(Json(st.worker.run(move |ctx| ctx.scanner()?.element_at(p.x, p.y)).await?))
+    Ok(Json(st.eyes.run(move |ctx| ctx.scanner()?.element_at(p.x, p.y)).await?))
 }
 
 #[derive(Deserialize)]

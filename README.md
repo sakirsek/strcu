@@ -393,17 +393,18 @@ and placeholders as `lang/en.json`.
 ## Layout
 
 - `src/svc.rs` the Windows service, which keeps a worker running on the session that has the screen;
-  `src/agent.rs` the part that runs with the signed-in user's own rights, for their apps, files and clipboard;
+  `src/agent/` the part that runs with the signed-in user's own rights, for their apps, files and clipboard;
   `src/paths.rs` the settings folder and who may write there
 - `src/sys/` operating system layer (screen, input, windows, UI Automation, clipboard, File Explorer, power,
   apps, icons, discovery, child processes, the desktop in front)
 - `src/server/` + `src/web/` the panel: who gets in (`mod.rs`, `via.rs`, `signin.rs`), the page, and the
   endpoints by what they do (`control.rs`, `desktop.rs`, `transfer.rs`, `automation.rs`); `src/worker.rs` runs
-  operating system work in order on one thread; `src/log.rs` the log of what was done
+  operating system work in order, clicks and keys on one thread and what only looks at the screen's elements on
+  another; `src/log.rs` the log of what was done
 - `src/stream.rs` the live view stream (changed tiles as JPEG pieces); `src/files.rs` files to and from the phone;
   `src/usage.rs` the data used, per sign-in
 - `src/macros/` macros: steps and storage, schedules, the runner and recording
-- `src/app.rs` what runs while StrCu is open (listener, tunnel watcher); `src/tui/` the terminal screens, plain
+- `src/app/` what runs while StrCu is open (listener, tunnel watcher); `src/tui/` the terminal screens, plain
   functions from state to frames that the terminal draws and `strcu dev preview` turns into HTML
 - `src/auth.rs` sign-in, `src/pair.rs` paired phones, `src/passkey.rs` passkeys, `src/access.rs` Cloudflare
   Access verification

@@ -72,6 +72,8 @@ type Steps<'a> = Pin<Box<dyn Future<Output = Result<Flow, (usize, Halt)>> + Send
 
 pub struct Engine {
     worker: Worker,
+    /// The one that only looks, for the steps that wait (worker.rs)
+    eyes: Worker,
     /// Opening a program or a file is the user's own work, not the computer's (agent.rs)
     agent: agent::Hand,
     log: Arc<ActionLog>,
@@ -101,12 +103,14 @@ fn failed(e: anyhow::Error) -> Halt {
 impl Engine {
     pub fn new(
         worker: Worker,
+        eyes: Worker,
         agent: agent::Hand,
         log: Arc<ActionLog>,
         shutdown_at: Arc<Mutex<Option<Instant>>>,
     ) -> Arc<Engine> {
         Arc::new(Engine {
             worker,
+            eyes,
             agent,
             log,
             shutdown_at,
@@ -660,7 +664,7 @@ impl Engine {
     {
         let deadline = Instant::now() + Duration::from_secs(timeout.into());
         loop {
-            if self.worker.run(found.clone()).await.map_err(failed)? {
+            if self.eyes.run(found.clone()).await.map_err(failed)? {
                 return Ok(());
             }
             if Instant::now() >= deadline {
@@ -842,7 +846,8 @@ fn locate(ctx: &mut Ctx, t: &Target, focus: bool) -> anyhow::Result<Found> {
     if !t.by_name || t.name.is_empty() {
         return Ok(Found::At(want.0, want.1));
     }
-    let hits = ctx.scanner()?.find_named(w.hwnd, &t.name)?;
+    // An app too busy to answer (starting, or stuck) is asked again, like one that has not drawn it yet
+    let hits = ctx.scanner()?.find_named(w.hwnd, &t.name).unwrap_or_default();
     // The same kind if there is one; of several, the one nearest to where it was
     let same: Vec<Rect> = hits.iter().filter(|(k, _)| *k == t.kind).map(|(_, r)| *r).collect();
     let pool = if same.is_empty() { hits.iter().map(|(_, r)| *r).collect() } else { same };

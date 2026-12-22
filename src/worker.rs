@@ -2,6 +2,10 @@
 //!
 //! Even if two requests arrive at once, their clicks never interleave; UI Automation's COM objects also
 //! always stay on the same thread.
+//!
+//! StrCu has two of these. One acts: clicks, keys, windows, and what has to be read just before them. The other
+//! only looks: what is under the crosshair, the list of elements, a macro waiting for one. An app that does not
+//! answer keeps the one that looks waiting, never a click - and an app that hangs is when the phone is wanted.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, mpsc};
@@ -11,7 +15,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use image::RgbaImage;
 
-use crate::sys::{Rect, screen, uia};
+use crate::sys::{Rect, desk, screen, uia};
 
 type Job = Box<dyn FnOnce(&mut Ctx) + Send>;
 
@@ -73,13 +77,15 @@ pub struct Worker {
 }
 
 impl Worker {
-    pub fn spawn() -> Self {
+    pub fn spawn(name: &str) -> Self {
         let (tx, rx) = mpsc::channel::<Job>();
         thread::Builder::new()
-            .name("os-worker".into())
+            .name(name.into())
             .spawn(move || {
                 let mut ctx = Ctx { scanner: None };
                 for job in rx {
+                    // On the desktop in front, the lock screen's too: a job that only looks would not get there
+                    desk::follow();
                     // A job that panics fails alone (log.rs writes it down): without this the thread would end
                     // with it, and every click and key after that would fail until StrCu starts again
                     if catch_unwind(AssertUnwindSafe(|| job(&mut ctx))).is_err() {
@@ -112,7 +118,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_job_that_panics_fails_alone() {
-        let w = Worker::spawn();
+        let w = Worker::spawn("test");
         let r: Result<()> = w.run(|_| panic!("on purpose, for the test")).await;
         assert!(r.is_err());
         assert_eq!(w.run(|_| Ok(7)).await.unwrap(), 7);

@@ -18,7 +18,7 @@ use crate::macros::{Act, AppRef, WinOp};
 use crate::sys::{apps, desk, uia, window};
 
 pub(super) async fn elements(State(st): State<AppState>) -> ApiResult<Json<Vec<uia::Element>>> {
-    Ok(Json(st.worker.run(|ctx| ctx.scanner()?.visible_elements(false)).await?))
+    Ok(Json(st.eyes.run(|ctx| ctx.scanner()?.visible_elements(false)).await?))
 }
 
 pub(super) async fn windows(State(st): State<AppState>) -> ApiResult<Json<Vec<window::WindowInfo>>> {

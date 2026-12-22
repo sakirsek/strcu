@@ -7,6 +7,8 @@ use serde::Serialize;
 use uiautomation::types::{ControlType, Handle, Point, TreeScope, UIProperty};
 use uiautomation::{UIAutomation, UIElement};
 use windows::Win32::Foundation::POINT;
+use windows::Win32::System::Com::{CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::UI::Accessibility::{CUIAutomation8, IUIAutomation};
 use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GA_ROOT, GetAncestor, WindowFromPoint};
 use windows::core::w;
 
@@ -78,8 +80,14 @@ pub struct Scanner {
 }
 
 impl Scanner {
+    /// `CUIAutomation8` and not the older object the crate makes: that one waits ten seconds and more for a
+    /// program that does not answer, and this one gives up after two.
     pub fn new() -> Result<Self> {
-        Ok(Scanner { auto: UIAutomation::new()? })
+        let auto: IUIAutomation = unsafe {
+            CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
+            CoCreateInstance(&CUIAutomation8, None, CLSCTX_ALL)?
+        };
+        Ok(Scanner { auto: UIAutomation::from(auto) })
     }
 
     /// The foreground window + the taskbar. With `all`, every visible app window.
@@ -193,4 +201,54 @@ pub fn find_by_name<'a>(elements: &'a [Element], query: &str) -> Vec<&'a Element
         exact.sort_by_key(|e| e.name.len());
     }
     exact
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{BufRead, BufReader};
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, WINDOW_EX_STYLE, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP, WS_VISIBLE,
+    };
+
+    use super::*;
+
+    /// Not a test: the program `a_frozen_program_is_given_up_on` starts. It has a window, off the screen, and
+    /// never answers for it.
+    #[test]
+    #[ignore = "started by a_frozen_program_is_given_up_on"]
+    fn frozen_program() {
+        let style = WINDOW_EX_STYLE(WS_EX_NOACTIVATE.0 | WS_EX_TOOLWINDOW.0);
+        let h = unsafe {
+            CreateWindowExW(style, w!("STATIC"), w!("StrCu test"), WS_POPUP | WS_VISIBLE, -9000, -9000, 40, 40, None, None, None, None)
+        };
+        println!("\nwindow {}", h.unwrap().0 as isize);
+        std::thread::sleep(Duration::from_secs(20));
+    }
+
+    #[test]
+    fn a_frozen_program_is_given_up_on() {
+        let mut frozen = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "sys::uia::tests::frozen_program", "--ignored", "--nocapture"])
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let said = BufReader::new(frozen.stdout.take().unwrap()).lines().map_while(Result::ok);
+        let h: isize = said.filter_map(|l| l.strip_prefix("window ")?.parse().ok()).next().unwrap();
+        // On a thread of its own, so a read that does not come back fails the test rather than holding it
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let scanner = Scanner::new().unwrap();
+            let t = Instant::now();
+            let _ = scanner.element_at(-8980, -8980);
+            let _ = scanner.find_named(h, "anything");
+            let _ = tx.send(t.elapsed());
+        });
+        let took = rx.recv_timeout(Duration::from_secs(12));
+        let _ = frozen.kill();
+        let _ = frozen.wait();
+        assert!(took.is_ok(), "still waiting for a program that does not answer");
+    }
 }

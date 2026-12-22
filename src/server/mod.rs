@@ -54,6 +54,8 @@ type PrivateCache = Arc<tokio::sync::Mutex<Option<(Instant, Arc<Vec<Ipv4Addr>>)>
 #[derive(Clone)]
 struct AppState {
     worker: Worker,
+    /// The other one, which only looks (worker.rs)
+    eyes: Worker,
     /// The part that does what belongs to the person signed in (agent.rs): their apps, their files
     agent: agent::Hand,
     auth: Arc<Auth>,
@@ -138,14 +140,16 @@ impl Panel {
     /// (`ipc::Ask::Setup`). That is what the first start after an install looks like.
     pub fn new() -> Result<Panel> {
         let cfg = crate::config::load();
-        let (worker, log, shutdown_at) = (Worker::spawn(), Arc::new(ActionLog::new()), Arc::new(Mutex::new(None)));
+        let (worker, eyes) = (Worker::spawn("os-worker"), Worker::spawn("os-eyes"));
+        let (log, shutdown_at) = (Arc::new(ActionLog::new()), Arc::new(Mutex::new(None)));
         // What the service said before this worker was born, including why an earlier one would not start
         log.adopt(crate::log::handed_over());
         let agent = agent::Hand::new();
-        let macros = macros::Engine::new(worker.clone(), agent.clone(), log.clone(), shutdown_at.clone());
+        let macros = macros::Engine::new(worker.clone(), eyes.clone(), agent.clone(), log.clone(), shutdown_at.clone());
         macros.start_scheduler();
         let state = AppState {
             worker,
+            eyes,
             agent,
             auth: Arc::new(Auth::from_config()),
             log,
