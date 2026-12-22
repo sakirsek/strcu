@@ -6,7 +6,7 @@
 use std::collections::VecDeque;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -54,6 +54,7 @@ impl LogEntry {
             "ev.update_started",
             "ev.updated",
             "ev.update_failed",
+            "ev.panicked",
         ];
         CODES.contains(&self.msg.code)
     }
@@ -151,6 +152,21 @@ impl ActionLog {
     pub fn count(&self) -> u64 {
         *self.changed.borrow()
     }
+}
+
+/// Writes every panic in the log from here on, whichever thread it is in: StrCu's worker has no window, so what
+/// Rust prints about one is seen by nobody.
+pub fn write_panics(log: Arc<ActionLog>) {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        previous(info);
+        let at = info.location().map(|l| format!("{}:{}", l.file(), l.line())).unwrap_or_default();
+        let what = info.payload_as_str().unwrap_or("?").chars().take(300).collect::<String>();
+        let log = log.clone();
+        // On a thread of its own: the one that panicked may be holding the log
+        let _ = std::thread::Builder::new()
+            .spawn(move || log.add(Msg::new("ev.panicked").with("at", at).with("what", what), false));
+    }));
 }
 
 /// Where the service leaves its lines. Empty, in a folder StrCu may not write to, is simply no handover.

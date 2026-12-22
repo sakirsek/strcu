@@ -3,6 +3,7 @@
 //! Even if two requests arrive at once, their clicks never interleave; UI Automation's COM objects also
 //! always stay on the same thread.
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -79,7 +80,11 @@ impl Worker {
             .spawn(move || {
                 let mut ctx = Ctx { scanner: None };
                 for job in rx {
-                    job(&mut ctx);
+                    // A job that panics fails alone (log.rs writes it down): without this the thread would end
+                    // with it, and every click and key after that would fail until StrCu starts again
+                    if catch_unwind(AssertUnwindSafe(|| job(&mut ctx))).is_err() {
+                        ctx = Ctx { scanner: None };
+                    }
                 }
             })
             .expect("could not start the worker thread");
@@ -98,5 +103,18 @@ impl Worker {
             }))
             .map_err(|_| anyhow!("the worker thread has stopped"))?;
         rx.await.map_err(|_| anyhow!("the worker did not respond"))?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_job_that_panics_fails_alone() {
+        let w = Worker::spawn();
+        let r: Result<()> = w.run(|_| panic!("on purpose, for the test")).await;
+        assert!(r.is_err());
+        assert_eq!(w.run(|_| Ok(7)).await.unwrap(), 7);
     }
 }

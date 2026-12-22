@@ -544,6 +544,7 @@
   "ev.worker_steady": "The panel has been running for five minutes again (session {session})",
   "ev.port_kept": "Port {port} is now set aside for StrCu: Windows no longer lends it to other programs",
   "ev.port_not_kept": "Port {port} could not be set aside for StrCu: {why}",
+  "ev.panicked": "Something went wrong inside StrCu ({at}): {what}",
   "ev.data_untrusted": "The settings folder belonged to somebody else, so it was moved aside as {name} and a new one made",
   "ev.agent_started": "Working as {user} as well now",
   "ev.agent_gone": "Stopped working as {user}; starting that again",

@@ -486,6 +486,7 @@ enum Turn {
 /// `strcu serve`, and a start without a terminal: no screens, status lines on the output instead.
 pub async fn serve_plain(bind: Option<SocketAddr>, tunnel: bool) -> Result<()> {
     let mut app = App::start(bind, tunnel).await?;
+    crate::log::write_panics(app.panel.log());
     if let Some(e) = &app.listen_error {
         bail!(e.clone());
     }
