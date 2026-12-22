@@ -203,7 +203,11 @@ async fn change(app: &mut App, shown: &mut Shown, what: ipc::Change, lang: &Lang
         ipc::Change::Lan(on) => listen_again(app, shown, |c| c.lan = on, |c| c.lan = !on, lang).await,
         ipc::Change::Port(port) => {
             let before = config::load().port;
-            listen_again(app, shown, |c| c.port = port, |c| c.port = before, lang).await
+            let answer = listen_again(app, shown, |c| c.port = port, |c| c.port = before, lang).await;
+            if answer == ipc::Answer::Done {
+                open_firewall(app, port).await;
+            }
+            answer
         }
         ipc::Change::Forget { id } => match app.panel.pairing().remove(&id) {
             Ok(gone) => {
@@ -219,6 +223,20 @@ async fn change(app: &mut App, shown: &mut Shown, what: ipc::Change, lang: &Lang
                 Err(_) => failed(&unknown),
             },
         },
+    }
+}
+
+/// The way through the firewall, which the installer opened for one port, follows the panel to its new one. Only
+/// StrCu as the service may change it; for one started by a person Windows asks that person itself. The panel
+/// is on its new port either way, so a failure goes in the log.
+async fn open_firewall(app: &App, port: u16) {
+    if !ipc::as_system() {
+        return;
+    }
+    let opened = tokio::task::spawn_blocking(move || crate::sys::firewall::open(port)).await;
+    if let Err(e) = opened.map_err(anyhow::Error::from).and_then(|r| r) {
+        let why = i18n::from_error(&e);
+        app.panel.log().add(Msg::new("ev.firewall_failed").with("port", port).with("why", why), false);
     }
 }
 

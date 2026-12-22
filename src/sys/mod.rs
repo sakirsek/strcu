@@ -5,6 +5,7 @@ pub mod clipboard;
 pub mod desk;
 pub mod discover;
 pub mod explorer;
+pub mod firewall;
 pub mod icons;
 pub mod input;
 pub mod instance;

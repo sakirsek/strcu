@@ -54,7 +54,7 @@ fn needed(port: u16, ranges: &[Range]) -> Result<bool> {
 }
 
 /// netsh from the system folder, never from whatever PATH says; whether it succeeded, and what it said.
-fn netsh(args: &[&str]) -> Result<(bool, String)> {
+pub(super) fn netsh(args: &[&str]) -> Result<(bool, String)> {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let out = Command::new(format!(r"{windir}\System32\netsh.exe")).args(args).output().context("could not run netsh.exe")?;
     let said = String::from_utf8_lossy(&out.stdout);

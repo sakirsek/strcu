@@ -523,6 +523,7 @@
   "ev.worker_steady": "Panel yeniden beş dakikadır çalışıyor ({session}. oturum)",
   "ev.port_kept": "{port} portu artık StrCu'ya ayrıldı: Windows onu başka programlara vermiyor",
   "ev.port_not_kept": "{port} portu StrCu'ya ayrılamadı: {why}",
+  "ev.firewall_failed": "Windows Güvenlik Duvarı {port} portuna izin vermiyor; ev ağı panele ulaşamayabilir: {why}",
   "ev.panicked": "StrCu'nun içinde beklenmeyen bir hata oldu ({at}): {what}",
   "ev.data_untrusted": "Ayarlar klasörü başkasına aitti; {name} adıyla kenara alındı ve yenisi yapıldı",
   "ev.agent_started": "Artık {user} olarak da çalışıyor",

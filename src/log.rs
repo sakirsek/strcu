@@ -54,6 +54,7 @@ impl LogEntry {
             "ev.update_started",
             "ev.updated",
             "ev.update_failed",
+            "ev.firewall_failed",
             "ev.panicked",
         ];
         CODES.contains(&self.msg.code)

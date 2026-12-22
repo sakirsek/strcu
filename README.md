@@ -79,8 +79,8 @@ StrCu opens in a terminal window. The first start is a short setup:
 
 1. **Language** (Windows' display language is offered first).
 2. **Panel password**, at least 10 characters (kept as an argon2 hash).
-3. **Home network:** whether devices on your Wi-Fi may reach the panel. Windows then asks once whether StrCu may
-   accept connections; with "Private networks" selected, choose Allow.
+3. **Home network:** whether devices on your Wi-Fi may reach the panel. The installer has already let StrCu
+   through the Windows firewall, on private networks only.
 4. **Remote access** through Cloudflare, optional and possible later ([below](#remote-access-optional)).
 
 StrCu itself starts with Windows, before anyone signs in, and keeps running when you sign out. Nothing is
