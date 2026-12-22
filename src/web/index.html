@@ -1463,8 +1463,9 @@ function stopLive() { clearInterval(S.timer); S.timer = null; streamStop(); }
 // ---------- live view stream ----------
 // The computer sends only what changed on the screen (see stream.rs); each frame is acknowledged once drawn,
 // so a slow network gets fewer frames instead of a growing delay. If the connection cannot be made three
-// times in a row (an old browser, a proxy in the way), frames are fetched every 2.5 s as before.
-const LV = { ws: null, open: false, fails: 0, poll: typeof WebSocket !== 'function', chain: Promise.resolve(), retry: 0 };
+// times in a row (an old browser, a proxy in the way), frames are fetched every 2.5 s as before. Once it has
+// worked on this page, failing only means the network is away: it is tried until it is back.
+const LV = { ws: null, open: false, worked: false, fails: 0, poll: typeof WebSocket !== 'function', chain: Promise.resolve(), retry: 0 };
 
 const UTF8 = new TextDecoder();
 
@@ -1476,7 +1477,7 @@ function streamStart() {
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/stream');
   ws.binaryType = 'arraybuffer';
   LV.ws = ws; LV.open = false;
-  ws.onopen = () => { LV.open = true; LV.fails = 0; streamCfg(); streamVisible(); };
+  ws.onopen = () => { LV.open = LV.worked = true; LV.fails = 0; streamCfg(); streamVisible(); };
   ws.onmessage = e => {
     if (typeof e.data !== 'string') { LV.chain = LV.chain.then(() => streamFrame(ws, e.data)); return; }
     // "same": the picture is the screen as it is now
@@ -1486,10 +1487,10 @@ function streamStart() {
     if (LV.ws !== ws) return;
     const opened = LV.open;
     LV.ws = null; LV.open = false;
-    if (!opened && ++LV.fails >= 3) { LV.poll = true; startLive(); return; }
+    if (!opened && ++LV.fails >= 3 && !LV.worked) { LV.poll = true; startLive(); return; }
     // Turned away before opening: if the session has ended, this shows the sign-in screen
     if (!opened) status();
-    if (S.mode !== 'off' && !$('#app').hidden) LV.retry = setTimeout(streamStart, opened ? 500 : 2000);
+    if (S.mode !== 'off' && !$('#app').hidden) LV.retry = setTimeout(streamStart, opened ? 500 : LV.fails < 3 ? 2000 : 5000);
   };
 }
 function streamStop() {
