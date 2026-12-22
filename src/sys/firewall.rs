@@ -6,7 +6,7 @@ use std::path::Path;
 
 use anyhow::{Result, bail};
 
-use super::ports::netsh;
+use super::ports::{in_a_line, netsh};
 use crate::i18n::Msg;
 
 /// Points StrCu's rule at `port`, or makes it as install.ps1 does if there is none. Needs an administrator,
@@ -26,7 +26,7 @@ fn open_as(rule: &str, program: &Path, port: u16) -> Result<()> {
     let rest = ["dir=in", "action=allow", "protocol=TCP", &port, "profile=private", &program];
     let (made, said) = netsh(&[&["advfirewall", "firewall", "add", "rule", &name][..], &rest[..]].concat())?;
     if !made {
-        bail!(Msg::new("err.port_keep").with("msg", said));
+        bail!(Msg::new("err.port_keep").with("msg", in_a_line(&said)));
     }
     Ok(())
 }

@@ -53,12 +53,17 @@ fn needed(port: u16, ranges: &[Range]) -> Result<bool> {
     }
 }
 
-/// netsh from the system folder, never from whatever PATH says; whether it succeeded, and what it said.
+/// netsh from the system folder, never from whatever PATH says; whether it succeeded, and what it said, line by
+/// line as it said it (`in_a_line` for a message).
 pub(super) fn netsh(args: &[&str]) -> Result<(bool, String)> {
     let windir = std::env::var("WINDIR").unwrap_or_else(|_| r"C:\Windows".into());
     let out = Command::new(format!(r"{windir}\System32\netsh.exe")).args(args).output().context("could not run netsh.exe")?;
-    let said = String::from_utf8_lossy(&out.stdout);
-    Ok((out.status.success(), said.split_whitespace().collect::<Vec<_>>().join(" ")))
+    Ok((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+/// What netsh said, for a message that has to fit in one line.
+pub(super) fn in_a_line(said: &str) -> String {
+    said.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Has Windows exclude `port` from the ports it lends, for good. Needs an administrator, which the service is,
@@ -72,9 +77,20 @@ pub fn keep(port: u16) -> Result<Kept> {
     let (ok, said) =
         netsh(&["int", "ipv4", "add", "excludedportrange", "protocol=tcp", &start, "numberofports=1", "store=persistent"])?;
     if !ok {
-        bail!(Msg::new("err.port_keep").with("msg", said));
+        bail!(Msg::new("err.port_keep").with("msg", in_a_line(&said)));
     }
     Ok(Kept::Now)
+}
+
+/// Gives back a port the panel has left; the uninstaller only knows the one in the settings.
+pub fn give_back(port: u16) -> Result<()> {
+    let start = format!("startport={port}");
+    let (ok, said) =
+        netsh(&["int", "ipv4", "delete", "excludedportrange", "protocol=tcp", &start, "numberofports=1", "store=persistent"])?;
+    if !ok {
+        bail!(Msg::new("err.port_keep").with("msg", in_a_line(&said)));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -104,6 +120,35 @@ Start Port    End Port
         assert_eq!(ranges[4], Range { start: 50000, end: 50059, administered: true });
         // The headings in another language read as nothing, as do no ranges at all
         assert!(parse("Protokol tcp Bağlantı Noktası Dışlama Aralıkları\n\nBaşlangıç Bitiş\n---- ----\n").is_empty());
+    }
+
+    #[test]
+    fn what_windows_excludes_now_is_read() {
+        // Asked as `keep` asks it: every Windows excludes something (5357 at the least), or says only its headings
+        let (ok, said) = netsh(&["int", "ipv4", "show", "excludedportrange", "protocol=tcp"]).unwrap();
+        let rows = said.lines().filter(|l| l.trim_start().starts_with(|c: char| c.is_ascii_digit())).count();
+        assert!(ok && said.lines().count() > 3, "{said}");
+        assert_eq!(parse(&said).len(), rows, "{said}");
+    }
+
+    #[test]
+    fn a_port_set_aside_once_is_found_set_aside() {
+        // Only an administrator may: tried on the build server, whose tests run as one
+        if !crate::sys::token::elevated() {
+            assert!(std::env::var_os("CI").is_none(), "the build server is where this has to be tried");
+            return;
+        }
+        // A port nothing uses: free just now
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap().local_addr().unwrap().port();
+        let first = keep(port);
+        let again = keep(port);
+        let gone = give_back(port);
+        let after = keep(port);
+        let _ = give_back(port);
+        assert_eq!(first.unwrap(), Kept::Now);
+        assert_eq!(again.unwrap(), Kept::Already, "the second start of StrCu has nothing to add, and nothing to say");
+        gone.unwrap();
+        assert_eq!(after.unwrap(), Kept::Now, "given back, it can be set aside again");
     }
 
     #[test]

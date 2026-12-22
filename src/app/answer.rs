@@ -205,7 +205,7 @@ async fn change(app: &mut App, shown: &mut Shown, what: ipc::Change, lang: &Lang
             let before = config::load().port;
             let answer = listen_again(app, shown, |c| c.port = port, |c| c.port = before, lang).await;
             if answer == ipc::Answer::Done {
-                open_firewall(app, port).await;
+                port_moved(app, before, port).await;
             }
             answer
         }
@@ -226,14 +226,20 @@ async fn change(app: &mut App, shown: &mut Shown, what: ipc::Change, lang: &Lang
     }
 }
 
-/// The way through the firewall, which the installer opened for one port, follows the panel to its new one. Only
-/// StrCu as the service may change it; for one started by a person Windows asks that person itself. The panel
-/// is on its new port either way, so a failure goes in the log.
-async fn open_firewall(app: &App, port: u16) {
-    if !ipc::as_system() {
+/// The way through the firewall, which the installer opened for one port, follows the panel to its new one, and the
+/// old port, set aside in Windows, is given back (the new one is set aside when the service next starts). Only StrCu
+/// as the service may do either; for one started by a person Windows asks that person itself. The panel is on its new
+/// port either way, so a firewall that would not follow goes in the log.
+async fn port_moved(app: &App, from: u16, port: u16) {
+    if !ipc::as_system() || from == port {
         return;
     }
-    let opened = tokio::task::spawn_blocking(move || crate::sys::firewall::open(port)).await;
+    let opened = tokio::task::spawn_blocking(move || {
+        // Not set aside, there is nothing to give back
+        let _ = crate::sys::ports::give_back(from);
+        crate::sys::firewall::open(port)
+    })
+    .await;
     if let Err(e) = opened.map_err(anyhow::Error::from).and_then(|r| r) {
         let why = i18n::from_error(&e);
         app.panel.log().add(Msg::new("ev.firewall_failed").with("port", port).with("why", why), false);
