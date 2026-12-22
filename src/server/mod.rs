@@ -463,6 +463,41 @@ mod tests {
         assert!(short(&long).ends_with('…'));
     }
 
+    /// Every path the router above serves, as it is written there: one added later is in it by itself.
+    fn paths() -> Vec<String> {
+        let (_, routes) = include_str!("mod.rs").split_once("let api = Router::new()").unwrap();
+        let (routes, _) = routes.split_once(".with_state(state)").unwrap();
+        let named = routes.split(".route(").skip(1).map(|r| r.trim_start().split('"').nth(1).unwrap());
+        named.map(|p| p.replace("{file}", "x")).collect()
+    }
+
+    #[tokio::test]
+    async fn only_the_page_and_the_ways_to_sign_in_are_open() {
+        const OPEN: [&str; 9] = [
+            "/",
+            "/fonts/x",
+            "/icon.svg",
+            "/apple-touch-icon.png",
+            "/api/me",
+            "/api/login",
+            "/api/pair",
+            "/api/passkey/login/start",
+            "/api/passkey/login",
+        ];
+        let panel = Panel::new().unwrap();
+        let on = panel.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
+        let http = reqwest::Client::new();
+        let paths = paths();
+        assert!(paths.len() > 50 && OPEN.iter().all(|o| paths.iter().any(|p| p == o)), "{paths:?}");
+        for path in paths {
+            // DELETE, which nothing here answers: were a path open by mistake, no request of this test would lock
+            // or shut down the computer it runs on. Who may come in is asked before that.
+            let status = http.delete(format!("http://{}{path}", on.addr)).send().await.unwrap().status();
+            let want = if OPEN.contains(&path.as_str()) { StatusCode::METHOD_NOT_ALLOWED } else { StatusCode::UNAUTHORIZED };
+            assert_eq!(status, want, "{path}");
+        }
+    }
+
     #[tokio::test]
     async fn the_live_view_ends_with_the_sign_in() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
