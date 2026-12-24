@@ -8,6 +8,8 @@
 //!   still they are sent again sharp, so text is crisp when zoomed in.
 //! - The screen is looked at quickly for a moment after the panel does something or the picture changes a
 //!   lot, otherwise four times a second.
+//! - While the picture is in view on the phone the display is kept on: with it off, apps stop drawing and the
+//!   picture would stand still.
 //!
 //! A frame is one binary message: a 4-byte little-endian length, a JSON header
 //! `{"n", "key", "w", "h", "area": {x, y, w, h}, "r": [[x, y, w, h, bytes], ...]}` (rectangles in the
@@ -24,7 +26,7 @@ use serde_json::json;
 use tokio::sync::watch;
 use tokio::time::sleep_until;
 
-use crate::sys::{Rect, screen, window};
+use crate::sys::{Rect, power, screen, window};
 use crate::usage::Tap;
 use crate::worker;
 
@@ -313,8 +315,15 @@ impl Shooter {
 
 /// Serves one panel until it disconnects or `still_in` says it is no longer let in (signed out, its device
 /// removed, the password changed): a connection is checked when it opens, and this one stays open. `kick`
-/// changes whenever the panel acts (a click, a key...); `tap` counts what goes each way (usage.rs).
-pub async fn run(ws: WebSocket, mut kick: watch::Receiver<u64>, tap: Option<Tap>, still_in: impl Fn() -> bool) {
+/// changes whenever the panel acts (a click, a key...); `tap` counts what goes each way (usage.rs). `wake` turns
+/// on a display that is off already, once each time the picture comes into view.
+pub async fn run(
+    ws: WebSocket,
+    mut kick: watch::Receiver<u64>,
+    tap: Option<Tap>,
+    still_in: impl Fn() -> bool,
+    wake: impl Fn(),
+) {
     let count = |down: usize, up: usize| {
         if let Some(t) = &tap {
             t.down(down);
@@ -328,8 +337,18 @@ pub async fn run(ws: WebSocket, mut kick: watch::Receiver<u64>, tap: Option<Tap>
     let now = Instant::now();
     let (mut next, mut busy_until, mut last_sent, mut last_change) = (now, now, now, now);
     let mut check = tokio::time::interval(STILL_IN);
+    let (mut watched, mut _display) = (false, None);
     loop {
-        let can_look = cfg.is_some() && !paused && in_flight < IN_FLIGHT;
+        let in_view = cfg.is_some() && !paused;
+        if in_view != watched {
+            watched = in_view;
+            // Not held (Windows would not have it), the view works as long as the display stays on
+            _display = if in_view { power::DisplayOn::hold().ok() } else { None };
+            if in_view {
+                wake();
+            }
+        }
+        let can_look = in_view && in_flight < IN_FLIGHT;
         tokio::select! {
             m = rx.next() => {
                 let Some(Ok(m)) = m else { break };

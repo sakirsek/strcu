@@ -38,14 +38,14 @@ function liveView({ away }) {
     }
     close() { open.delete(this); }
   }
-  const nothing = () => {};
+  const nothing = () => {}, said = [];
   const LV = vm.runInNewContext(`${script.slice(from, to)}; streamStart(); LV`, {
     WebSocket, setTimeout, clearTimeout, TextDecoder, S: { mode: 'sd' }, $: () => ({ hidden: false }),
     location: { protocol: 'https:', host: 'strcu.example.com' },
-    status: nothing, startLive: nothing, streamCfg: nothing, streamVisible: nothing, streamFrame: nothing, renderLiveDot: nothing,
+    status: nothing, startLive: nothing, streamCfg: () => said.push('cfg'), streamVisible: () => said.push('in view or not'), streamFrame: nothing, renderLiveDot: nothing,
   });
   return {
-    LV,
+    LV, said,
     until(ms) {
       for (;;) {
         due.sort((a, b) => a.at - b.at);
@@ -70,6 +70,12 @@ test('the live view comes back however long the network was away', () => {
     view.until(back + 6000);
     assert.equal(view.LV.open, true, `after ${secs} s`);
   }
+});
+
+test('a connection says first whether the picture is in view', () => {
+  const view = liveView({ away: () => false });
+  view.until(1000);
+  assert.deepEqual(view.said, ['in view or not', 'cfg']);
 });
 
 test('where WebSocket never works, pictures are fetched instead', () => {

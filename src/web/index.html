@@ -1477,7 +1477,8 @@ function streamStart() {
   const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/api/stream');
   ws.binaryType = 'arraybuffer';
   LV.ws = ws; LV.open = false;
-  ws.onopen = () => { LV.open = LV.worked = true; LV.fails = 0; streamCfg(); streamVisible(); };
+  // Whether it is in view goes first: out of view nothing is sent, and the display is not turned on for it
+  ws.onopen = () => { LV.open = LV.worked = true; LV.fails = 0; streamVisible(); streamCfg(); };
   ws.onmessage = e => {
     if (typeof e.data !== 'string') { LV.chain = LV.chain.then(() => streamFrame(ws, e.data)); return; }
     // "same": the picture is the screen as it is now

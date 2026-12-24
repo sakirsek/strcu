@@ -98,8 +98,8 @@ uninstall),
 The window is a window onto the StrCu that is running, not StrCu itself: closing it leaves the panel and the
 tunnel as they are, and opening it again shows the same StrCu. Settings → **This install** says how StrCu
 starts and where it keeps things; Settings → **Stop StrCu** stops it until the computer starts again. While
-StrCu runs, the computer does not go to sleep (the display may still turn off). For a laptop that works with
-its lid closed, set Windows to do nothing when the lid is closed.
+StrCu runs, the computer does not go to sleep; the display may still turn off, but not while you are watching
+the live view. For a laptop that works with its lid closed, set Windows to do nothing when the lid is closed.
 
 ## Connect a phone
 

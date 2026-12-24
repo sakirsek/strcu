@@ -99,8 +99,16 @@ pub(super) async fn stream(
     let kick = st.kick.subscribe();
     let tap = tap.map(|t| t.0);
     let who = st.who(&headers);
+    let (worker, macros) = (st.worker.clone(), st.macros.clone());
+    let wake = move || {
+        // A running macro would take it for somebody at the computer, and stop; its own input wakes the display
+        if !macros.busy() {
+            let worker = worker.clone();
+            tokio::spawn(async move { worker.run(|_| input::wake_display()).await });
+        }
+    };
     let still_in = move || who.as_deref().is_some_and(|w| st.still_in(w));
-    ws.max_message_size(4096).on_upgrade(move |sock| crate::stream::run(sock, kick, tap, still_in))
+    ws.max_message_size(4096).on_upgrade(move |sock| crate::stream::run(sock, kick, tap, still_in, wake))
 }
 
 pub(super) async fn shot(State(st): State<AppState>, Query(q): Query<ShotQ>) -> ApiResult<Response> {

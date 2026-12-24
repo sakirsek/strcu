@@ -1,4 +1,5 @@
-//! Screenshots (GDI BitBlt). Verified to work while the display is off, too.
+//! Screenshots (GDI BitBlt). They work while the display is off, too, but the taskbar and the apps may have
+//! stopped drawing by then: what comes back is the screen as it was (see `power::DisplayOn`).
 
 use std::ffi::c_void;
 

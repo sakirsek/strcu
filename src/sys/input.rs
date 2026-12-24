@@ -8,8 +8,9 @@ use std::{thread, time::Duration};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
+use windows::Win32::Foundation::POINT;
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
-use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, SetCursorPos};
 
 use crate::i18n::Msg;
 
@@ -169,6 +170,22 @@ pub fn last_input_tick() -> u32 {
 /// Milliseconds since the last mouse or keyboard input.
 pub fn idle_ms() -> u32 {
     tick().wrapping_sub(last_input_tick())
+}
+
+/// Windows turns the display off after a minute without input at the soonest.
+const MAY_BE_DARK_MS: u32 = 60_000;
+
+/// Turns the display on again if it may have gone off for want of input, as a touch of the mouse does: a move
+/// to where the pointer is already.
+pub fn wake_display() -> Result<()> {
+    if idle_ms() < MAY_BE_DARK_MS {
+        return Ok(());
+    }
+    // The pointer is read on the desktop in front, like everything else
+    super::desk::follow();
+    let mut at = POINT::default();
+    unsafe { GetCursorPos(&mut at)? };
+    pointer_to(at.x, at.y)
 }
 
 /// Positive `notches` scrolls up, negative down. One notch = 120 units.

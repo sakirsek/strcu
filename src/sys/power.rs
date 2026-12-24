@@ -1,26 +1,30 @@
 //! Preventing sleep, session lock state, locking, shutting down.
 
 use std::ffi::c_void;
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
+use windows::Win32::Foundation::HANDLE;
 use windows::Win32::System::Power::{
-    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, SetThreadExecutionState,
+    ES_CONTINUOUS, ES_DISPLAY_REQUIRED, ES_SYSTEM_REQUIRED, PowerClearRequest, PowerCreateRequest,
+    PowerRequestDisplayRequired, PowerSetRequest, SetThreadExecutionState,
 };
 use windows::Win32::System::RemoteDesktop::{
     WTS_CURRENT_SERVER_HANDLE, WTS_CURRENT_SESSION, WTS_SESSIONSTATE_LOCK, WTS_SESSIONSTATE_UNLOCK, WTSFreeMemory,
     WTSINFOEXW, WTSQuerySessionInformationW, WTSSessionInfoEx,
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::Threading::{POWER_REQUEST_CONTEXT_SIMPLE_STRING, REASON_CONTEXT, REASON_CONTEXT_0};
 use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_REMOTESESSION};
 use windows::core::PWSTR;
 
 use crate::i18n::Msg;
 
 /// While on, the system does not go to sleep. If `display` is true the screen does not turn off either
-/// (matters where a dark screen leads to a lock); if false the screen may turn off but the session and
-/// screenshots keep working.
+/// (matters where a dark screen leads to a lock); if false the screen may turn off: the session goes on, but
+/// apps may stop drawing until it is on again (see `DisplayOn`).
 pub fn keep_awake(on: bool, display: bool) {
     let mut flags = ES_CONTINUOUS;
     if on {
@@ -31,6 +35,33 @@ pub fn keep_awake(on: bool, display: bool) {
     }
     unsafe {
         SetThreadExecutionState(flags);
+    }
+}
+
+/// While one of these is held the display does not turn off for want of input. With the display off Windows
+/// lets the taskbar and the apps stop drawing, and a picture of the screen is then an old one, however often it
+/// is taken. Belongs to no thread, unlike `keep_awake`, and shows in `powercfg /requests`.
+pub struct DisplayOn(OwnedHandle);
+
+impl DisplayOn {
+    pub fn hold() -> Result<DisplayOn> {
+        let mut why: Vec<u16> = "StrCu: the live view is being watched\0".encode_utf16().collect();
+        let context = REASON_CONTEXT {
+            Version: 0, // POWER_REQUEST_CONTEXT_VERSION
+            Flags: POWER_REQUEST_CONTEXT_SIMPLE_STRING,
+            Reason: REASON_CONTEXT_0 { SimpleReasonString: PWSTR(why.as_mut_ptr()) },
+        };
+        unsafe {
+            let request = OwnedHandle::from_raw_handle(PowerCreateRequest(&context)?.0);
+            PowerSetRequest(HANDLE(request.as_raw_handle()), PowerRequestDisplayRequired)?;
+            Ok(DisplayOn(request))
+        }
+    }
+}
+
+impl Drop for DisplayOn {
+    fn drop(&mut self) {
+        let _ = unsafe { PowerClearRequest(HANDLE(self.0.as_raw_handle()), PowerRequestDisplayRequired) };
     }
 }
 
@@ -105,5 +136,31 @@ fn shutdown_exe(args: &[&str]) -> Result<()> {
         Some(1116) => bail!(Msg::new("err.no_shutdown")),
         Some(c) => bail!("shutdown.exe exit code {c}"),
         None => bail!("shutdown.exe was interrupted"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use windows::Win32::System::Power::{CallNtPowerInformation, SystemExecutionState};
+
+    use super::*;
+
+    /// Whether anything on this computer keeps the display on just now.
+    fn display_held() -> bool {
+        let mut flags = 0u32;
+        let out = Some(&mut flags as *mut u32 as *mut c_void);
+        let r = unsafe { CallNtPowerInformation(SystemExecutionState, None, 0, out, size_of::<u32>() as u32) };
+        assert!(r.is_ok(), "{r:?}");
+        flags & ES_DISPLAY_REQUIRED.0 != 0
+    }
+
+    #[test]
+    fn the_display_is_held_on_and_let_go() {
+        // Something else here may be holding it too (a video playing): then letting go cannot be seen
+        let before = display_held();
+        let on = DisplayOn::hold().unwrap();
+        assert!(display_held());
+        drop(on);
+        assert!(before || !display_held());
     }
 }
