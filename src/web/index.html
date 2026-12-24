@@ -859,6 +859,7 @@
         <div class="setrow">
           <svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5"/><path d="M5 20h14"/></svg>
           <div class="settext"><b id="updHead"></b><span id="updSub"></span></div>
+          <button type="button" id="updLook" class="btn sm" data-i18n="upd.look"></button>
           <button type="button" id="updCardGo" class="btn sm primary" data-i18n="upd.go" hidden></button>
         </div>
       </section>
@@ -2478,9 +2479,11 @@ $('#langSel').onchange = e => {
 };
 
 // ---------- StrCu's own update ----------
-// The running StrCu looks for a newer release on GitHub; one it found is offered here and installed only when
-// somebody says so. StrCu then stops for a moment and starts again, and the page waits for the new one.
-const UPD = { waiting: null, timer: 0, gaveUp: null };
+// The running StrCu looks for a newer release on GitHub, every six hours and when Check is pressed; one it found
+// is offered here and installed only when somebody says so. StrCu then stops for a moment and starts again, and
+// the page waits for the new one. `asked` is the look Check was answered with: only that one is new enough to
+// say there is nothing newer.
+const UPD = { waiting: null, timer: 0, gaveUp: null, looking: false, asked: null };
 
 function renderUpdate() {
   const s = S.status || {}, offer = s.update, doing = s.updating || { state: 'idle' };
@@ -2490,13 +2493,29 @@ function renderUpdate() {
   $('#updBar').hidden = !offer || busy || store.get('updLater', null) === offer.version;
   if (offer) { $('#updText').textContent = t('upd.bar', { version: offer.version }); $('#updNotes').href = offer.notes; }
   $('#updHead').textContent = t('upd.running', { version: s.version || '' });
-  const sub = $('#updSub'), failed = doing.state === 'failed';
-  sub.classList.toggle('bad', failed);
-  if (failed) sub.textContent = t('upd.failed', { reason: doing.reason });
+  const sub = $('#updSub'), failed = doing.state === 'failed', looked = s.looked;
+  sub.classList.toggle('bad', !UPD.looking && (failed || !offer && !!looked && !!looked.failed));
+  if (UPD.looking) sub.textContent = t('upd.looking');
+  else if (failed) sub.textContent = t('upd.failed', { reason: doing.reason });
   else if (offer) sub.replaceChildren(t('upd.card_new', { version: offer.version }) + ' · ', h('a', { href: offer.notes, target: '_blank', rel: 'noopener' }, t('upd.notes')));
+  else if (looked && looked.failed) sub.textContent = t('upd.look_failed', { reason: looked.failed });
+  else if (looked) sub.textContent = t(looked.at === UPD.asked ? 'upd.newest' : 'upd.looked', { time: fmtDate(looked.at) });
   else sub.textContent = t('upd.card_none');
   $('#updCardGo').hidden = !offer || busy;
+  $('#updLook').hidden = !!offer || busy;
+  $('#updLook').disabled = UPD.looking;
 }
+
+async function lookForUpdate() {
+  UPD.looking = true; renderUpdate();
+  try {
+    const r = await api('/api/update/look', {});
+    S.status = Object.assign(S.status || {}, r);
+    UPD.asked = r.looked.at;
+  } catch (e) { if (!e.auth) toast(e.message, true); }
+  UPD.looking = false; renderUpdate(); loadLog();
+}
+$('#updLook').onclick = lookForUpdate;
 
 async function startUpdate() {
   const s = S.status || {}, offer = s.update;

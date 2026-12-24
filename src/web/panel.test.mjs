@@ -78,6 +78,53 @@ test('a connection says first whether the picture is in view', () => {
   assert.deepEqual(view.said, ['in view or not', 'cfg']);
 });
 
+// The version card, with a status of the test's own.
+function versionCard() {
+  const from = script.indexOf('const UPD = {'), to = script.indexOf('async function startUpdate(');
+  assert.ok(0 < from && from < to);
+  const made = {};
+  const $ = id => made[id] ||= { hidden: false, disabled: false, bad: false, classList: { toggle(_, on) { made[id].bad = on; } }, replaceChildren(text) { this.textContent = text; } };
+  const S = { status: { version: '1.0.0', update: null, updating: { state: 'idle' }, looked: null } };
+  const env = { $, S, api: null, t: (key, args) => [key, ...Object.values(args || {})].join(' '), h: () => '', store: { get: () => null },
+    fmtDate: at => `at ${at}`, toast: text => { env.toasted = text; }, loadLog() {}, waitForUpdate() {} };
+  vm.runInNewContext(`${script.slice(from, to)}; renderUpdate()`, env);
+  const card = () => ({ says: $('#updSub').textContent, bad: $('#updSub').bad, look: !$('#updLook').hidden && !$('#updLook').disabled, go: !$('#updCardGo').hidden });
+  return { env, S, card, render: () => { env.renderUpdate(); return card(); } };
+}
+
+test('the version card says what is known, and Check looks again', async () => {
+  const { env, S, card, render } = versionCard();
+  assert.deepEqual(card(), { says: 'upd.card_none', bad: false, look: true, go: false });
+  S.status.looked = { at: 5, failed: null };
+  assert.equal(render().says, 'upd.looked at 5');
+  // While it looks, the button waits
+  let answer;
+  env.api = () => new Promise(done => { answer = done; });
+  let pressed = env.$('#updLook').onclick();
+  assert.deepEqual(card(), { says: 'upd.looking', bad: false, look: false, go: false });
+  answer({ update: null, updating: { state: 'idle' }, looked: { at: 9, failed: null } });
+  await pressed;
+  assert.deepEqual(card(), { says: 'upd.newest at 9', bad: false, look: true, go: false });
+  // A later look by itself says only when it was
+  S.status.looked = { at: 12, failed: null };
+  assert.equal(render().says, 'upd.looked at 12');
+  S.status.looked = { at: 13, failed: 'no network' };
+  assert.deepEqual(render(), { says: 'upd.look_failed no network', bad: true, look: true, go: false });
+  // One that was found is offered, whatever a later look came to
+  S.status.update = { version: '2.0.0', notes: '' };
+  const offered = render();
+  assert.equal(offered.says.trim().startsWith('upd.card_new 2.0.0'), true);
+  assert.deepEqual([offered.bad, offered.look, offered.go], [false, false, true]);
+});
+
+test('Check can be pressed again when StrCu did not answer', async () => {
+  const { env, card } = versionCard();
+  env.api = async () => { throw new Error('gone'); };
+  await env.$('#updLook').onclick();
+  assert.equal(env.toasted, 'gone');
+  assert.equal(card().look, true);
+});
+
 test('where WebSocket never works, pictures are fetched instead', () => {
   const view = liveView({ away: () => true });
   view.until(60_000);

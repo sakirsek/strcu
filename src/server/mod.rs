@@ -266,6 +266,7 @@ impl Panel {
             .route("/api/shutdown", post(control::shutdown))
             .route("/api/shutdown/cancel", post(control::cancel_shutdown))
             .route("/api/update", post(control::update))
+            .route("/api/update/look", post(control::update_look))
             .route("/api/log", get(control::log))
             .route("/api/usage", get(control::usage_report))
             .route("/api/logout", post(signin::logout))

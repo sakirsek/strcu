@@ -1,9 +1,9 @@
 //! StrCu's own new releases: looked for on GitHub, offered in the panel and the window, and installed only when
 //! somebody signed in to one of them asks for it.
 //!
-//! A couple of minutes after StrCu starts and every six hours, the newest release is looked at. A newer one is
-//! offered: the panel shows a bar and a card under More, the window a line on its main screen. Nothing is
-//! installed until somebody says so there.
+//! A couple of minutes after StrCu starts and every six hours, the newest release is looked at, and whenever
+//! somebody presses Check in the panel. A newer one is offered: the panel shows a bar and a card under More, the
+//! window a line on its main screen. Nothing is installed until somebody says so there.
 //!
 //! Taking it is the update the install line does, only started from here. The release's strcu.exe, its SHA-256
 //! and its install.ps1 come down into the settings folder, where only the computer and the administrators may
@@ -18,7 +18,7 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -42,6 +42,10 @@ const RUNNING: &str = env!("CARGO_PKG_VERSION");
 const FIRST_LOOK: Duration = Duration::from_secs(2 * 60);
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 const AFTER_FAILURE: Duration = Duration::from_secs(3600);
+/// Asked again this soon, the last look's answer still stands: GitHub answers one address only so many times an
+/// hour. One that failed is tried again sooner, as the network may just have come back.
+const STANDS: Duration = Duration::from_secs(60);
+const FAILURE_STANDS: Duration = Duration::from_secs(10);
 /// How long the StrCu an update started waits for the installer to finish before it reads how it went
 const INSTALLER_END: Duration = Duration::from_secs(3 * 60);
 
@@ -146,8 +150,12 @@ async fn newest() -> Result<Release> {
         .timeout(Duration::from_secs(30))
         .user_agent(concat!("StrCu/", env!("CARGO_PKG_VERSION")))
         .build()?;
-    let r: GhRelease =
-        http.get(latest_url()).header("accept", "application/vnd.github+json").send().await?.error_for_status()?.json().await?;
+    let sent = http.get(latest_url()).header("accept", "application/vnd.github+json").send().await;
+    let answer = sent.context(Msg::new("err.update_unreachable"))?;
+    if matches!(answer.status().as_u16(), 403 | 429) {
+        bail!(Msg::new("err.update_limit"));
+    }
+    let r: GhRelease = answer.error_for_status()?.json().await?;
     read(&r)
 }
 
@@ -238,20 +246,50 @@ fn alive(pid: u32) -> bool {
     }
 }
 
+/// The last look for a newer release: when it was, and why it failed if it did.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Looked {
+    /// In seconds since 1970, for the panel to show
+    at: u64,
+    failed: Option<Msg>,
+    /// The same moment on a clock nobody sets
+    #[serde(skip)]
+    when: Instant,
+}
+
+impl Looked {
+    /// Does its answer still stand, `ago` after it?
+    fn stands(&self, ago: Duration) -> bool {
+        ago < if self.failed.is_some() { FAILURE_STANDS } else { STANDS }
+    }
+}
+
 /// The newest release seen, and what an update started here is doing; shared by the panel and the window.
 pub struct Releases {
     newest: Mutex<Option<Release>>,
+    looked: Mutex<Option<Looked>>,
+    /// Held during a look, so that two who ask at once get the answer of one
+    looking: tokio::sync::Mutex<()>,
     doing: Mutex<Doing>,
 }
 
 impl Releases {
     pub fn new() -> Arc<Releases> {
-        Arc::new(Releases { newest: Mutex::new(None), doing: Mutex::new(Doing::Idle) })
+        Arc::new(Releases {
+            newest: Mutex::new(None),
+            looked: Mutex::new(None),
+            looking: tokio::sync::Mutex::new(()),
+            doing: Mutex::new(Doing::Idle),
+        })
     }
 
     /// The release on offer: the newest one, when it is newer than the StrCu that runs.
     pub fn offer(&self) -> Option<Release> {
         self.newest.lock().unwrap().clone().filter(|r| newer(&r.version, RUNNING))
+    }
+
+    pub fn looked(&self) -> Option<Looked> {
+        self.looked.lock().unwrap().clone()
     }
 
     pub fn doing(&self) -> Doing {
@@ -324,7 +362,7 @@ impl Releases {
         if !came {
             *self.doing.lock().unwrap() = Doing::Installing { version: p.to.clone() };
         }
-        let waited = std::time::Instant::now();
+        let waited = Instant::now();
         while alive(p.pid) && waited.elapsed() < INSTALLER_END {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
@@ -341,32 +379,46 @@ impl Releases {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Looks for a newer release now and then, for as long as StrCu runs. A newer one is written in the log once.
+    /// Looks for a newer release now, unless the last look's answer still stands.
+    pub async fn look(&self, log: &ActionLog) -> Looked {
+        let _one = self.looking.lock().await;
+        match self.looked().filter(|l| l.stands(l.when.elapsed())) {
+            Some(l) => l,
+            None => self.note(newest().await, log),
+        }
+    }
+
+    /// Keeps what a look found. A newer release is written in the log once, and so is a failure that repeats.
+    fn note(&self, found: Result<Release>, log: &ActionLog) -> Looked {
+        let failed = match found {
+            Ok(r) => {
+                let version = r.version.clone();
+                let seen = self.newest.lock().unwrap().replace(r).map(|s| s.version);
+                if newer(&version, RUNNING) && seen.as_ref() != Some(&version) {
+                    log.add(Msg::new("ev.update_found").with("version", version), true);
+                }
+                None
+            }
+            Err(e) => {
+                let why = i18n::from_error(&e);
+                if self.looked().and_then(|l| l.failed).as_ref() != Some(&why) {
+                    log.add(Msg::new("ev.update_look_failed").with("reason", why.clone()), false);
+                }
+                Some(why)
+            }
+        };
+        let at = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs();
+        let looked = Looked { at, failed, when: Instant::now() };
+        *self.looked.lock().unwrap() = Some(looked.clone());
+        looked
+    }
+
+    /// Looks for a newer release now and then, for as long as StrCu runs.
     pub async fn watch(self: Arc<Self>, log: Arc<ActionLog>) {
         tokio::time::sleep(FIRST_LOOK).await;
-        let mut failure: Option<String> = None;
         loop {
-            let wait = match newest().await {
-                Ok(r) => {
-                    failure = None;
-                    let fresh = newer(&r.version, RUNNING);
-                    let seen = self.newest.lock().unwrap().replace(r.clone()).map(|s| s.version);
-                    if fresh && seen.as_deref() != Some(r.version.as_str()) {
-                        log.add(Msg::new("ev.update_found").with("version", &r.version), true);
-                    }
-                    EVERY
-                }
-                Err(e) => {
-                    let why = i18n::from_error(&e);
-                    let said = serde_json::to_string(&why).unwrap_or_default();
-                    if failure.as_ref() != Some(&said) {
-                        log.add(Msg::new("ev.update_look_failed").with("reason", why), false);
-                        failure = Some(said);
-                    }
-                    AFTER_FAILURE
-                }
-            };
-            tokio::time::sleep(wait).await;
+            let failed = self.look(&log).await.failed.is_some();
+            tokio::time::sleep(if failed { AFTER_FAILURE } else { EVERY }).await;
         }
     }
 }
@@ -502,6 +554,34 @@ mod tests {
         // While one is under way, another is not started
         *releases.doing.lock().unwrap() = Doing::Installing { version: "99.0.0".into() };
         assert_eq!(code(releases.start("99.0.0", Msg::new("src.local"), log)), "err.update_busy");
+    }
+
+    #[test]
+    fn a_look_is_kept_and_what_it_found_is_logged_once() {
+        let (releases, log) = (Releases::new(), ActionLog::new());
+        let codes = || log.latest(50).iter().map(|e| e.msg.code).collect::<Vec<_>>();
+        assert_eq!(releases.looked(), None);
+        // The same failure twice is one line, and what was found before it stays on offer
+        let found = || parsed(&release_json("v99.0.0"));
+        let lost = || Err(Msg::new("err.update_limit").into());
+        assert_eq!(releases.note(found(), &log).failed, None);
+        releases.note(lost(), &log);
+        assert_eq!(releases.note(lost(), &log).failed, Some(Msg::new("err.update_limit")));
+        assert_eq!(releases.looked().unwrap().failed, Some(Msg::new("err.update_limit")));
+        assert_eq!(releases.offer().map(|r| r.version), Some("99.0.0".to_string()));
+        // Found again, it is no news
+        assert_eq!(releases.note(found(), &log).failed, None);
+        assert_eq!(codes(), ["ev.update_look_failed", "ev.update_found"]);
+    }
+
+    #[tokio::test]
+    async fn a_look_asked_for_again_at_once_gets_the_same_answer() {
+        let (releases, log) = (Releases::new(), ActionLog::new());
+        let first = releases.note(parsed(&release_json("v99.0.0")), &log);
+        assert_eq!(releases.look(&log).await, first);
+        assert!(first.stands(Duration::from_secs(59)) && !first.stands(Duration::from_secs(60)));
+        let failed = releases.note(Err(Msg::new("err.update_limit").into()), &log);
+        assert!(failed.stands(Duration::from_secs(9)) && !failed.stands(Duration::from_secs(10)));
     }
 
     #[test]

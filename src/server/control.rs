@@ -57,10 +57,15 @@ pub(super) async fn status(State(st): State<AppState>, headers: HeaderMap) -> Ap
             }))
         })
         .await?;
-    // A newer StrCu to offer, and an update under way (release.rs)
+    add_versions(&st, &mut v);
+    Ok(Json(v))
+}
+
+/// A newer StrCu to offer, an update under way and the last look for a newer one (release.rs).
+fn add_versions(st: &AppState, v: &mut Value) {
     v["update"] = json!(st.releases.offer().map(|r| json!({ "version": r.version, "notes": r.notes })));
     v["updating"] = json!(st.releases.doing());
-    Ok(Json(v))
+    v["looked"] = json!(st.releases.looked());
 }
 
 #[derive(Deserialize)]
@@ -693,6 +698,14 @@ pub(super) async fn update(
     let by = via.source(&headers);
     st.releases.start(&r.version, by, st.log.clone()).map_err(|e| ApiError(StatusCode::CONFLICT, i18n::from_error(&e)))?;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Looks for a newer StrCu now instead of at the next six hours. Nothing is installed.
+pub(super) async fn update_look(State(st): State<AppState>) -> Json<Value> {
+    st.releases.look(&st.log).await;
+    let mut v = json!({});
+    add_versions(&st, &mut v);
+    Json(v)
 }
 
 pub(super) async fn log(State(st): State<AppState>) -> Json<Vec<LogEntry>> {
