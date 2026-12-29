@@ -1,10 +1,8 @@
 //! Ties child processes to strcu: if strcu exits or crashes, cloudflared exits too.
 //! That way no orphaned tunnel is left on the internet.
 
-use std::fs::File;
 use std::io;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::{OnceLock, mpsc};
 
@@ -42,12 +40,6 @@ pub fn start_tied(mut cmd: Command) -> io::Result<Child> {
     let (tx, started) = mpsc::channel();
     starter.send((cmd, tx)).map_err(|_| gone())?;
     started.recv().map_err(|_| gone())?
-}
-
-/// Opens a program to read it before it is started. Nothing holds a file still here; what does is that it
-/// belongs to root, in a folder nobody else may write to.
-pub fn open_held(path: &Path) -> io::Result<File> {
-    File::open(path)
 }
 
 #[cfg(test)]

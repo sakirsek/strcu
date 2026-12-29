@@ -276,14 +276,10 @@ impl App {
                     Progress::Bytes { have, total, speed } => (d.have, d.total, d.speed) = (have, total, speed),
                 }
             };
-            let r = tunnel::install(&report).await;
+            let r = tunnel::install(&report, &log).await;
             let mut d = shared.lock().unwrap();
             d.done = true;
-            match r {
-                Ok(Some(f)) => fetched(&log, f),
-                Ok(None) => {}
-                Err(e) => d.failed = Some(i18n::from_error(&e)),
-            }
+            d.failed = r.err().map(|e| i18n::from_error(&e));
         });
     }
 
@@ -385,32 +381,17 @@ impl App {
     }
 }
 
-/// Writes down which cloudflared was downloaded, and why it is not the newest release when it could not be.
-fn fetched(log: &ActionLog, f: tunnel::Fetched) {
-    if let Some(why) = f.newest_failed {
-        log.add(why, false);
-    }
-    log.add(Msg::new("ev.cloudflared_fetched").with("version", f.version), true);
-}
-
 /// Keeps cloudflared running and reports its state; a stopped one is started again after a pause. The log
 /// hears when the connection comes or goes, and once per run of failures. On the way, newer versions of
-/// cloudflared are taken in (tunnel/update.rs).
+/// cloudflared are taken in (tunnel/update.rs, tunnel/package.rs).
 async fn keep_tunnel(state: watch::Sender<Remote>, log: Arc<ActionLog>, pid: Arc<AtomicU32>) {
     let http = reqwest::Client::new();
     let (mut was_up, mut failure_logged) = (false, false);
     let mut updater = tunnel::Updater::new();
     loop {
         state.send_replace(Remote::Starting);
-        let started = match tunnel::ensure().await {
-            Ok(how) => {
-                match how {
-                    tunnel::Ensured::Here => {}
-                    tunnel::Ensured::Moved => log.add(Msg::new("ev.cloudflared_moved"), true),
-                    tunnel::Ensured::Fetched(f) => fetched(&log, f),
-                }
-                tunnel::start().await
-            }
+        let started = match tunnel::ensure(&log).await {
+            Ok(()) => tunnel::start().await,
             Err(e) => Err(e),
         };
         let why = match started {

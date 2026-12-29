@@ -41,7 +41,9 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The SHA-256 of everything `from` still has to give, as lowercase hex.
+/// The SHA-256 of everything `from` still has to give, as lowercase hex. For cloudflared, which StrCu keeps
+/// itself on Windows only.
+#[cfg(windows)]
 pub fn sha256_of(from: &mut impl Read) -> std::io::Result<String> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];

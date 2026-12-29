@@ -10,7 +10,7 @@
 //! written down alike, and put in place at once, since nothing runs yet.
 //!
 //! What was taken is written down in the settings folder (`cloudflared.json`), where only the computer and the
-//! administrators may write, and every start is checked against it (mod.rs `accepted`).
+//! administrators may write, and every start is checked against it (own.rs `accepted`).
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,7 +21,8 @@ use futures_util::FutureExt;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinHandle;
 
-use super::{ASSET, EXE, Known, dir, verify};
+use super::QUIET;
+use super::own::{ASSET, CLOUDFLARED_TAG, EXE, Known, accepted, dir, installed_version, verify};
 use crate::i18n::{self, Msg};
 use crate::log::ActionLog;
 use crate::{config, download, sys};
@@ -34,8 +35,6 @@ const SIGNER: &str = "Cloudflare, Inc.";
 const FIRST_LOOK: Duration = Duration::from_secs(2 * 60);
 const EVERY: Duration = Duration::from_secs(6 * 3600);
 const AFTER_FAILURE: Duration = Duration::from_secs(3600);
-/// How long nothing has to go through the tunnel before cloudflared is changed over
-const QUIET: Duration = Duration::from_secs(5 * 60);
 /// How long a new version has to connect
 const TRIAL: Duration = Duration::from_secs(60);
 
@@ -91,7 +90,7 @@ impl Place {
     }
 }
 
-/// The versions the update took, for mod.rs to let run: the one in place, and while it is on trial the one it
+/// The versions the update took, for own.rs to let run: the one in place, and while it is on trial the one it
 /// replaced, which is in place again if the new one fails.
 pub(super) fn taken() -> Vec<Known> {
     let r = Place::here().read();
@@ -198,7 +197,7 @@ pub(super) async fn install_newest(report: download::Report<'_>) -> Result<Optio
 
 async fn install_newest_at(place: &Place, report: download::Report<'_>) -> Result<Option<Known>> {
     let (k, url) = newest().await?;
-    if !worth_taking(place, &k, super::CLOUDFLARED_TAG) {
+    if !worth_taking(place, &k, CLOUDFLARED_TAG) {
         return Ok(None);
     }
     bring(place, &k, url, report).await?;
@@ -207,7 +206,7 @@ async fn install_newest_at(place: &Place, report: download::Report<'_>) -> Resul
 }
 
 /// Puts a checked new version where none runs and writes it down, first, so it is accepted the moment it is
-/// there. Whatever was in its place did not pass (mod.rs `install` comes here only then) and goes.
+/// there. Whatever was in its place did not pass (own.rs `install` comes here only then) and goes.
 fn put_in_place(place: &Place, new: &Known) -> Result<()> {
     drop(verify(&place.waiting(), std::slice::from_ref(new))?);
     let before = place.read();
@@ -344,7 +343,7 @@ impl Updater {
         }
         if self.looking.is_none() && self.ready.is_none() && self.trial.is_none() && Instant::now() >= self.next {
             self.next = Instant::now() + AFTER_FAILURE;
-            let Some(installed) = super::installed_version() else { return };
+            let Some(installed) = installed_version() else { return };
             if LOOKING.swap(true, Ordering::SeqCst) {
                 return;
             }
@@ -374,7 +373,7 @@ impl Updater {
     /// Puts the new version in place; cloudflared must have stopped. It is on trial until it connects.
     pub fn change_over(&mut self, log: &ActionLog) {
         let Some(new) = self.ready.take() else { return };
-        match swap(&Place::here(), &new, &super::accepted()) {
+        match swap(&Place::here(), &new, &accepted()) {
             Ok(from) => self.trial = Some(Trial { from, to: new.version, until: Instant::now() + TRIAL }),
             Err(e) => {
                 let why = i18n::from_error(&e);

@@ -26,8 +26,11 @@ pub mod window;
 #[cfg(target_os = "linux")]
 pub use os::eyes;
 pub use os::{
-    acl, agent, clipboard, desk, explorer, firewall, folders, icons, init, installer, pipe, proc, sign, token,
+    acl, agent, clipboard, desk, explorer, firewall, folders, icons, init, installer, pipe, proc, token,
 };
+/// Who signed a program. Programs are not signed on Linux: the package that brings one vouches for it.
+#[cfg(windows)]
+pub use os::sign;
 
 use serde::{Deserialize, Serialize};
 
