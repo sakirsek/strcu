@@ -33,8 +33,8 @@ jsonwebtoken = { version = "11", default-features = false, features = ["rust_cry
 p256 = "0.13"
 # QR code for pairing a phone, drawn in the terminal
 qrcode = { version = "0.14.1", default-features = false }
-# The system's own TLS for HTTPS (SChannel on Windows, OpenSSL on Linux)
-reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
+# Its TLS differs from system to system, below
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -44,6 +44,9 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread
 [target.'cfg(target_os = "linux")'.dependencies]
 # The system calls the standard library has no name for
 libc = "0.2"
+# TLS built in: which OpenSSL there is differs from one distribution to the next, and one program has to run on all of
+# them. The certificates it trusts are the system's
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 rustix = { version = "1", features = ["event", "fs", "net", "process", "stdio", "thread"] }
 # KWin: the screens, the windows, and the mouse and keyboard StrCu works (kwin.rs)
 wayland-backend = "0.3"
@@ -56,6 +59,8 @@ zbus = "5"
 async-io = "2"
 
 [target.'cfg(windows)'.dependencies]
+# The system's own TLS (SChannel)
+reqwest = { version = "0.13", default-features = false, features = ["native-tls"] }
 # uiautomation also uses windows 0.62; staying on the same version builds a single copy.
 uiautomation = "0.25"
 # Being a Windows service: the dispatcher Windows talks to, and installing the service (svc.rs)
