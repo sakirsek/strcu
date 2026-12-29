@@ -37,6 +37,11 @@ pub fn hidden(_name: &str, m: &Metadata) -> bool {
     m.file_attributes() & (HIDDEN | SYSTEM) != 0
 }
 
+/// Reads one of StrCu's own files. Nobody but the computer and the administrators can have put it there.
+pub fn read(path: &Path) -> std::io::Result<String> {
+    std::fs::read_to_string(path)
+}
+
 /// `%ProgramData%\StrCu`, where StrCu keeps its settings (paths.rs).
 pub fn data(key: &str) -> PathBuf {
     PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join(key)

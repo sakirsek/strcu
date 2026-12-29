@@ -17,6 +17,9 @@ pub fn open(port: u16) -> Result<()> {
     if root::is_there() {
         return root::ask(root::Ask::OpenPort(port));
     }
+    // The panel cannot listen on one of the computer's own ports, so it has no business opening one. The number may come
+    // from the settings, which are the panel's to write
+    anyhow::ensure!(port >= 1024, "port {port} is not one the panel can have");
     let name = name();
     let port = format!("{port}/tcp");
     // No firewalld, nothing of its to open

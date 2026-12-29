@@ -1,7 +1,7 @@
 //! Where things are kept on Linux: the user's own folders, and StrCu's.
 
 use std::fs::Metadata;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
@@ -75,6 +75,27 @@ pub fn create(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Reads one of StrCu's own files. Root reads the panel's settings as well, and there only a plain file of a sensible size:
+/// a link could lead it anywhere, and a pipe would keep it waiting for good.
+pub fn read(path: &Path) -> std::io::Result<String> {
+    if super::token::elevated() { plain(path) } else { std::fs::read_to_string(path) }
+}
+
+fn plain(path: &Path) -> std::io::Result<String> {
+    use std::io::{Error, Read};
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits();
+    let file = std::fs::File::options().read(true).custom_flags(flags as i32).open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(Error::other("not a plain file"));
+    }
+    let mut text = String::new();
+    file.take(LARGEST).read_to_string(&mut text)?;
+    Ok(text)
+}
+
+/// Far more than any settings come to.
+const LARGEST: u64 = 16 << 20;
+
 /// Where the service leaves its log. It is root, and does not write where the panel's account may: a link put there
 /// would lead it anywhere.
 pub fn service_log(key: &str) -> PathBuf {
@@ -97,6 +118,20 @@ pub fn runtime() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_reads_a_plain_file_and_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("strcu-test-plain-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (file, link, pipe) = (dir.join("config.json"), dir.join("link"), dir.join("pipe"));
+        std::fs::write(&file, "{}").unwrap();
+        std::os::unix::fs::symlink(&file, &link).unwrap();
+        assert!(std::process::Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+        assert_eq!(plain(&file).unwrap(), "{}");
+        assert!(plain(&link).is_err() && plain(&pipe).is_err() && plain(&dir).is_err());
+        assert_eq!(plain(&dir.join("absent")).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_settings_are_for_their_owner_alone() {

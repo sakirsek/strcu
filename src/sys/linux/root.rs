@@ -128,11 +128,7 @@ impl Started {
             Ask::Lock => session::lock()?,
             Ask::Shutdown { secs } => power::shutdown(secs)?,
             Ask::CancelShutdown => power::cancel_shutdown()?,
-            // The panel cannot listen on one of the computer's own ports, so it has no business opening one
-            Ask::OpenPort(port) => {
-                anyhow::ensure!(port >= 1024, "port {port} is not one the panel can have");
-                firewall::open(port)?;
-            }
+            Ask::OpenPort(port) => firewall::open(port)?,
             Ask::Stop => service::stop_soon()?,
             // Which program that is, root finds out for itself: the panel only names the version
             Ask::Update(version) => {
@@ -157,6 +153,8 @@ impl Started {
         // The session may just have gone out of front, and the panel with it a moment later
         let front = session::look()?;
         anyhow::ensure!(front.user == session, "another session came to the front");
+        // Somebody signed in to the desktop as root: a part started there would do for the panel whatever it asks, as root
+        anyhow::ensure!(session != 0, "StrCu does not work in root's own session");
         if part == "agent" && !front.is_users() {
             bail!(Msg::new("err.no_user"));
         }

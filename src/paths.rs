@@ -140,7 +140,16 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".new");
     let new = path.with_file_name(name);
-    let written = std::fs::File::create(&new).and_then(|mut f| {
+    let mut how = std::fs::File::options();
+    if cfg!(windows) {
+        how.write(true).create(true).truncate(true);
+    } else {
+        // Made anew, never opened: on Linux the folder is the panel's own, and root writing here (`sudo strcu passwd`)
+        // must not follow a link left under this name
+        let _ = std::fs::remove_file(&new);
+        how.write(true).create_new(true);
+    }
+    let written = how.open(&new).and_then(|mut f| {
         f.write_all(bytes)?;
         f.sync_all()
     });
@@ -153,7 +162,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// A text file without the byte-order mark some editors add, so a settings file saved in one still reads.
 pub fn read_text(path: &Path) -> std::io::Result<String> {
-    let text = std::fs::read_to_string(path)?;
+    let text = folders::read(path)?;
     Ok(match text.strip_prefix('\u{feff}') {
         Some(rest) => rest.to_string(),
         None => text,
@@ -161,11 +170,12 @@ pub fn read_text(path: &Path) -> std::io::Result<String> {
 }
 
 /// Gives a folder and everything in it one owner and one rule, dropping any rule of their own, then opens
-/// the one file the control window may read again (log.rs).
+/// the one file the control window may read again (log.rs). On Linux that file is not in here (folders.rs
+/// `service_log`), and whatever has its name is the panel's: nothing for root to open to everybody.
 fn set_tree(dir: &Path, how: Closing) -> Result<()> {
     tree(dir, Some(how.owner), how.rule)?;
     let note = dir.join(crate::log::HANDOVER);
-    if note.exists() {
+    if cfg!(windows) && note.exists() {
         let_anyone_read(&note)?;
     }
     Ok(())
@@ -451,23 +461,44 @@ mod closed {
     use crate::sys::token::own_sid;
 
     #[test]
-    fn the_folder_is_taken_over_whole_and_one_file_left_to_read() {
+    fn the_folder_is_taken_over_whole() {
         let dir = temp("tree");
         let (inside, file, note) = (dir.join("inside"), dir.join("inside").join("theirs.txt"), dir.join(crate::log::HANDOVER));
         std::fs::create_dir_all(&inside).unwrap();
         std::fs::write(&file, "x").unwrap();
-        std::fs::write(&note, "why it did not start").unwrap();
+        // The service's log is not kept in here: a file of that name is the panel's, and may lead anywhere
+        let outside = temp("the-service-log-leads-to");
+        std::fs::write(&outside, "theirs").unwrap();
+        set_rule(&outside, "0600").unwrap();
+        std::os::unix::fs::symlink(&outside, &note).unwrap();
         for p in [&dir, &inside, &file] {
             set_rule(p, "0777").unwrap();
         }
         let me = own_sid().unwrap();
         let done = prepare_in(&dir, None, Some(Closing { owner: &me, rule: CLOSED, trusted: &[&me] })).unwrap();
         assert_eq!(done.moved_aside, None, "it was ours already");
-        for (p, rule) in [(&dir, "0700"), (&inside, "0700"), (&file, "0600"), (&note, "0644")] {
+        for (p, rule) in [(&dir, "0700"), (&inside, "0700"), (&file, "0600"), (&outside, "0600")] {
             assert_eq!(rule_of(p).unwrap(), rule, "{}", p.display());
         }
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
         std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(&outside).unwrap();
+    }
+
+    #[test]
+    fn writing_the_settings_follows_no_link() {
+        let (dir, outside) = (temp("planted"), temp("planted-leads-to"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&outside, "theirs").unwrap();
+        let file = dir.join("config.json");
+        std::os::unix::fs::symlink(&outside, dir.join("config.json.new")).unwrap();
+        std::os::unix::fs::symlink(&outside, &file).unwrap();
+        write_atomic(&file, b"ours").unwrap();
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "theirs");
+        assert!(file.symlink_metadata().unwrap().is_file());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ours");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(&outside).unwrap();
     }
 
     #[test]
