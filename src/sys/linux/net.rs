@@ -37,9 +37,11 @@ pub fn home_addrs() -> Vec<HomeAddr> {
     out
 }
 
-/// Nothing to ask for: a port in use here cannot be taken on a narrower address either.
-pub fn exclusive(_s: &impl AsFd) -> std::io::Result<()> {
-    Ok(())
+/// A port that somebody listens on cannot be taken here, not on a narrower address either. What has to be asked for is
+/// the other way round: without it StrCu could not start again for a minute, as long as the kernel remembers the
+/// connections of the one before. Set before binding.
+pub fn exclusive(s: &impl AsFd) -> std::io::Result<()> {
+    Ok(rustix::net::sockopt::set_socket_reuseaddr(s, true)?)
 }
 
 /// The program that opened a connection from `peer` to this computer's `server` address.
@@ -94,6 +96,33 @@ fn holder(inode: u64) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Listens the way the panel does.
+    fn listen(addr: &str) -> std::io::Result<std::net::TcpListener> {
+        use rustix::net::{AddressFamily, SocketType, bind, listen, socket};
+        let s = socket(AddressFamily::INET, SocketType::STREAM, None)?;
+        exclusive(&s)?;
+        bind(&s, &addr.parse::<SocketAddr>().unwrap())?;
+        listen(&s, 16)?;
+        Ok(s.into())
+    }
+
+    #[test]
+    fn the_port_is_free_again_at_once_but_never_shared() {
+        let first = listen("127.0.0.1:0").unwrap();
+        let addr = first.local_addr().unwrap();
+        let everywhere = format!("0.0.0.0:{}", addr.port());
+        assert_eq!(listen(&everywhere).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        // Closed from the panel's side first, which is the side that has to remember it
+        let guest = std::net::TcpStream::connect(addr).unwrap();
+        drop(first.accept().unwrap());
+        drop(guest);
+        drop(first);
+        let again = listen(&everywhere).unwrap();
+        // Not on a narrower address either, where it would get this computer's own connections
+        assert_eq!(listen(&addr.to_string()).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
+        drop(again);
+    }
 
     #[test]
     fn a_connection_in_the_kernels_table() {
