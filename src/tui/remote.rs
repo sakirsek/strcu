@@ -479,7 +479,7 @@ async fn try_token(io: &mut impl Io, live: &mut Live, token: &str) -> Result<Ste
 /// try went.
 async fn token_step(io: &mut impl Io, live: &mut Live, had_token: bool) -> Result<Step<(Option<String>, Option<Notice>)>> {
     let t = i18n::term();
-    let pc = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "pc".into()).to_lowercase();
+    let pc = Some(crate::sys::net::computer_name()).filter(|n| !n.is_empty()).unwrap_or_else(|| "pc".into()).to_lowercase();
     let mut error = None;
     loop {
         let a = Ask {

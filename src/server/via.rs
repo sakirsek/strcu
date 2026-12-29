@@ -152,7 +152,7 @@ impl AppState {
 
     pub(super) async fn classify(&self, c: &Conn, h: &HeaderMap) -> std::result::Result<Via, Msg> {
         let private = if c.peer.ip().is_loopback() { Arc::default() } else { self.private_ips().await };
-        let pc = std::env::var("COMPUTERNAME").unwrap_or_default();
+        let pc = net::computer_name();
         classify(c, h, self.tunnel_pid.load(Ordering::Relaxed), &private, &pc)
     }
 

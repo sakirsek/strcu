@@ -5,12 +5,26 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 
+use super::firewall::Zones;
 use crate::sys::net::{Client, HomeAddr};
 
-/// Private IPv4 addresses of connected adapters. None counts as home yet: which networks do is still to be
-/// asked of the firewall, and until then the panel is not offered on any.
+/// Private IPv4 addresses of connected adapters, and whether the firewall has the network as home.
 pub fn home_addrs() -> Vec<HomeAddr> {
-    let mut out: Vec<HomeAddr> = Vec::new();
+    let found = addrs();
+    let zones = if found.is_empty() { None } else { Zones::open().ok() };
+    let home = |adapter: &str| zones.as_ref().is_some_and(|z| z.is_home(adapter));
+    found.into_iter().map(|(ip, adapter)| HomeAddr { ip, private: home(&adapter) }).collect()
+}
+
+/// This computer's name, which the home network may know it by.
+pub fn computer_name() -> String {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    name.trim().split('.').next().unwrap_or_default().to_string()
+}
+
+/// The private IPv4 addresses, each with its adapter.
+fn addrs() -> Vec<(Ipv4Addr, String)> {
+    let mut out: Vec<(Ipv4Addr, String)> = Vec::new();
     // SAFETY: the list is read before it is freed, and an address is read only as the family it says it is
     unsafe {
         let mut first = std::ptr::null_mut();
@@ -28,8 +42,8 @@ pub fn home_addrs() -> Vec<HomeAddr> {
             // A cable or a radio has a device behind it; a bridge for containers or a VPN does not
             let name = CStr::from_ptr(a.ifa_name).to_string_lossy();
             let real = std::path::Path::new("/sys/class/net").join(&*name).join("device").exists();
-            if real && ip.is_private() && !out.iter().any(|h| h.ip == ip) {
-                out.push(HomeAddr { ip, private: false });
+            if real && ip.is_private() && !out.iter().any(|(known, _)| *known == ip) {
+                out.push((ip, name.into_owned()));
             }
         }
         libc::freeifaddrs(first);

@@ -19,6 +19,15 @@ fn unit() -> String {
 
 /// Runs the service; systemd has started this process for it.
 pub fn run() -> Result<()> {
+    if token::elevated() {
+        // On a thread of its own: the firewall takes a moment to answer, and the panel does not wait for it
+        std::thread::spawn(|| {
+            let port = crate::config::load().port;
+            if let Err(e) = super::firewall::open(port) {
+                eprintln!("the home network may not reach the panel on port {port}: {e:#}");
+            }
+        });
+    }
     crate::svc::main();
     Ok(())
 }

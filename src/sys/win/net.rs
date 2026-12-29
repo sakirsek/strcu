@@ -22,6 +22,11 @@ use windows::core::GUID;
 
 use crate::sys::net::{Client, HomeAddr};
 
+/// This computer's name, which the home network may know it by.
+pub fn computer_name() -> String {
+    std::env::var("COMPUTERNAME").unwrap_or_default()
+}
+
 /// Private IPv4 addresses of connected adapters that have a gateway (Wi-Fi, Ethernet), with the category
 /// Windows gives each network. Virtual switches (Hyper-V, WSL) have no gateway and are left out.
 pub fn home_addrs() -> Vec<HomeAddr> {

@@ -20,7 +20,7 @@ use rustix::net::sockopt::socket_peercred;
 use serde::{Deserialize, Serialize};
 
 use super::token::{self, Account};
-use super::{eyes, fds, proc, service, session};
+use super::{eyes, fds, firewall, proc, service, session};
 use crate::frame;
 use crate::i18n::{Msg, Written};
 use crate::sys::power;
@@ -39,6 +39,8 @@ pub enum Ask {
     Lock,
     Shutdown { secs: u32 },
     CancelShutdown,
+    /// Lets the home network through to the panel on this port
+    OpenPort(u16),
     /// Stops the service, and the panel with it
     Stop,
 }
@@ -122,6 +124,11 @@ impl Started {
             Ask::Lock => session::lock()?,
             Ask::Shutdown { secs } => power::shutdown(secs)?,
             Ask::CancelShutdown => power::cancel_shutdown()?,
+            // The panel cannot listen on one of the computer's own ports, so it has no business opening one
+            Ask::OpenPort(port) => {
+                anyhow::ensure!(port >= 1024, "port {port} is not one the panel can have");
+                firewall::open(port)?;
+            }
             Ask::Stop => service::stop_soon()?,
         }
         Ok((Said::Done, None))

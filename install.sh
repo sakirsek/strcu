@@ -53,7 +53,7 @@ write_unit() {
     cat >"$unit" <<UNIT
 [Unit]
 Description=StrCu: use this computer from a phone
-After=dbus.service systemd-logind.service
+After=dbus.service systemd-logind.service firewalld.service
 
 [Service]
 Type=exec
@@ -88,10 +88,23 @@ install_strcu() {
     say "StrCu is installed and running. Open it with: $key" "StrCu kuruldu ve çalışıyor. Açmak için: $key"
 }
 
+# StrCu opens its port in the firewall by itself, for networks marked as home (src/sys/linux/firewall.rs)
+close_port() {
+    command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1 || return 0
+    local port
+    for port in $(firewall-cmd --permanent --service="$key" --get-ports 2>/dev/null); do
+        firewall-cmd --quiet --zone=home --remove-port="$port" 2>/dev/null || true
+    done
+    firewall-cmd --quiet --zone=home --remove-service="$key" 2>/dev/null || true
+    firewall-cmd --quiet --permanent --zone=home --remove-service="$key" 2>/dev/null || true
+    firewall-cmd --quiet --permanent --delete-service="$key" 2>/dev/null || true
+}
+
 uninstall_strcu() {
     systemctl disable --now --quiet "$key" 2>/dev/null || true
     rm -f "$unit" "$link"
     systemctl daemon-reload
+    close_port
     rm -rf --one-file-system "$program" "$settings" "$logs"
     if has_account && [ "$(id -u "$key")" -lt 1000 ]; then userdel "$key"; fi
     say "StrCu is removed, with its settings." "StrCu ayarlarıyla birlikte kaldırıldı."
