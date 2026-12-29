@@ -71,6 +71,7 @@ pub fn start_uninstaller(script: &Path) -> bool {
 /// Called when the window has closed: goes on as the uninstaller, if that is what it closed for.
 pub fn after_window() -> Result<()> {
     let Some(script) = NEXT.lock().unwrap().take() else { return Ok(()) };
+    println!();
     let mut go_on = Command::new("/bin/bash");
     go_on.arg(script).args(["--uninstall", "--yes", "--pause", "--lang", i18n::term().code]);
     // Not from the program's folder, which it deletes

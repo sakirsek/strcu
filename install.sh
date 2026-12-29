@@ -208,9 +208,11 @@ whole() {
 
 # Starts this script again as root for the half below
 as_root() {
-    local run=(bash "$work/install.sh" --system --key "$key" --lang "$lang" "$@") with=''
+    local run=(bash "$work/install.sh" --system --key "$key" --lang "$lang" "$@") with='' ways='sudo doas pkexec'
     if [ "$(id -u)" != 0 ]; then
-        for with in sudo doas pkexec ''; do
+        # Without a terminal only pkexec can ask: it opens a window of its own
+        { : </dev/tty; } 2>/dev/null || ways=pkexec
+        for with in $ways ''; do
             [ -z "$with" ] || ! command -v "$with" >/dev/null || break
         done
         [ -n "$with" ] || fail "Neither sudo nor pkexec is here; run this as root." \
