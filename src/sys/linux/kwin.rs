@@ -63,6 +63,7 @@ const POINTER_BESIDE: u32 = 4;
 pub const ACTIVE: u32 = 1;
 pub const MINIMIZED: u32 = 1 << 1;
 pub const MAXIMIZED: u32 = 1 << 2;
+pub const FULLSCREEN: u32 = 1 << 3;
 const SKIP_TASKBAR: u32 = 1 << 12;
 
 /// What KWin has told so far.
@@ -102,11 +103,18 @@ pub struct Window {
     pub state: u32,
     /// With its frame, in KWin's logical pixels
     frame: Rect,
+    /// The same without the frame, which is what the program itself draws
+    inside: Rect,
     /// KWin has said everything there is to say about it
     ready: bool,
 }
 
 impl Window {
+    /// The part the program draws, in KWin's pixels.
+    pub fn client(&self) -> Rect {
+        if self.inside.w > 0 { self.inside } else { self.frame }
+    }
+
     /// Whether a taskbar shows it.
     pub fn listed(&self) -> bool {
         self.state & SKIP_TASKBAR == 0
@@ -344,6 +352,17 @@ impl Screens {
         Screens { all, scale }
     }
 
+    /// One screen of this size, for the tests.
+    #[cfg(test)]
+    pub fn one(logical: (i32, i32), px: (i32, i32)) -> Screens {
+        Screens::new([(1, Rect { x: 0, y: 0, w: logical.0, h: logical.1 }, px)])
+    }
+
+    /// Where each of them is, in KWin's pixels.
+    pub fn each(&self) -> Vec<Rect> {
+        self.all.iter().map(|s| s.logical).collect()
+    }
+
     /// The rectangle around all of them.
     pub fn whole(&self) -> Rect {
         let r = |f: fn(&Rect) -> i32| self.all.iter().map(move |s| f(&s.real));
@@ -504,6 +523,7 @@ impl Dispatch<OrgKdePlasmaWindowManagement, ()> for Ear {
                     pid: 0,
                     state: 0,
                     frame: Rect { x: 0, y: 0, w: 0, h: 0 },
+                    inside: Rect { x: 0, y: 0, w: 0, h: 0 },
                     ready: false,
                 };
                 s.windows.insert(n, w);
@@ -534,6 +554,7 @@ impl Dispatch<OrgKdePlasmaWindow, isize> for Ear {
                 Event::PidChanged { pid } => w.pid = pid,
                 Event::StateChanged { flags } => w.state = flags,
                 Event::Geometry { x, y, width, height } => w.frame = Rect { x, y, w: width as i32, h: height as i32 },
+                Event::ClientGeometry { x, y, width, height } => w.inside = Rect { x, y, w: width as i32, h: height as i32 },
                 Event::InitialState => w.ready = true,
                 Event::Unmapped => {
                     s.windows.remove(n);

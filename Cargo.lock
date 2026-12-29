@@ -2334,6 +2334,7 @@ version = "2.3.5"
 dependencies = [
  "anyhow",
  "argon2",
+ "async-io",
  "axum",
  "base64 0.22.1",
  "cc",

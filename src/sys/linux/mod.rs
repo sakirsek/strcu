@@ -3,6 +3,7 @@
 //! What still says `not_yet` is on its way: StrCu builds, starts and is tested here before it can do everything
 //! it does on Windows.
 
+mod a11y;
 pub mod acl;
 pub mod agent;
 pub mod apps;
@@ -20,6 +21,8 @@ pub mod instance;
 mod keymap;
 mod kwin;
 pub mod net;
+mod panel;
+mod switch;
 pub mod pipe;
 pub mod ports;
 pub mod power;

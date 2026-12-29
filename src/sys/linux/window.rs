@@ -11,8 +11,8 @@ use std::{fs, thread};
 
 use anyhow::{Result, bail};
 
-use super::kwin::{self, ACTIVE, MAXIMIZED, MINIMIZED, Window};
-use super::apps;
+use super::kwin::{self, ACTIVE, FULLSCREEN, MAXIMIZED, MINIMIZED, Window};
+use super::{apps, panel};
 use crate::i18n::Msg;
 use crate::sys::Rect;
 use crate::sys::window::{CONSOLE_TITLE, WindowInfo};
@@ -102,7 +102,14 @@ pub fn list() -> Vec<WindowInfo> {
 
 /// What is known of a window by its number (`WindowInfo::hwnd`).
 pub fn info(h: isize) -> WindowInfo {
-    all().into_iter().map(|(_, w)| w).find(|w| w.hwnd == h).unwrap_or(WindowInfo {
+    if h == panel::NUMBER {
+        return taskbar().unwrap_or_else(|| nothing(h));
+    }
+    all().into_iter().map(|(_, w)| w).find(|w| w.hwnd == h).unwrap_or_else(|| nothing(h))
+}
+
+fn nothing(h: isize) -> WindowInfo {
+    WindowInfo {
         hwnd: h,
         title: String::new(),
         class: String::new(),
@@ -116,7 +123,7 @@ pub fn info(h: isize) -> WindowInfo {
         foreground: false,
         elevated: None,
         own: false,
-    })
+    }
 }
 
 /// Apps have windows of their own here, with nothing between them and the desktop.
@@ -128,14 +135,33 @@ pub fn foreground() -> Option<WindowInfo> {
     all().into_iter().map(|(_, w)| w).find(|w| w.foreground)
 }
 
-/// Not known yet: KWin does not list KDE's panel among the windows.
+/// KDE's panel.
 pub fn taskbar() -> Option<WindowInfo> {
-    None
+    let p = panel::find().ok()?;
+    let (path, process, elevated) = program(p.pid);
+    Some(WindowInfo { pid: p.pid, rect: p.real().ok()?, path, process, elevated, ..nothing(panel::NUMBER) })
 }
 
-/// The top-level window at a point of the screen; 0 if there is none.
+pub fn is_taskbar(w: &WindowInfo) -> bool {
+    w.hwnd == panel::NUMBER
+}
+
+/// The top-level window at a point of the screen; 0 if there is none. The panel is above the windows, but for one that
+/// fills the whole screen.
 pub fn root_at(x: i32, y: i32) -> isize {
-    all().into_iter().map(|(_, w)| w).find(|w| !w.minimized && w.rect.contains(x, y)).map_or(0, |w| w.hwnd)
+    let Ok(k) = kwin::get() else { return 0 };
+    let there = k.windows().into_iter().find(|(_, w, r)| w.state & MINIMIZED == 0 && r.contains(x, y));
+    let filled = there.as_ref().is_some_and(|(_, w, _)| w.state & FULLSCREEN != 0);
+    if !filled && panel::find().and_then(|p| p.real()).is_ok_and(|r| r.contains(x, y)) {
+        return panel::NUMBER;
+    }
+    there.map_or(0, |(n, _, _)| n)
+}
+
+/// The window as KWin has it.
+pub(super) fn of(h: isize) -> Result<Window> {
+    let found = kwin::get()?.windows().into_iter().find(|(n, _, _)| *n == h);
+    found.map(|(_, w, _)| w).ok_or_else(|| Msg::new("err.window_gone").into())
 }
 
 pub fn focus(h: isize) -> Result<()> {

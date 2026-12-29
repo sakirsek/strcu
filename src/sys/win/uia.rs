@@ -62,6 +62,9 @@ fn kind_name(ct: ControlType) -> &'static str {
     }
 }
 
+/// StrCu is about to end. Nothing was switched on for reading the windows.
+pub fn rest() {}
+
 pub struct Scanner {
     auto: UIAutomation,
 }
@@ -120,7 +123,7 @@ impl Scanner {
                 let r = e.get_bounding_rectangle()?;
                 let root = unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT) };
                 let w = window::info_of(root);
-                let source = if w.class == "Shell_TrayWnd" { "taskbar".into() } else { w.title };
+                let source = if window::is_taskbar(&w) { "taskbar".into() } else { w.title };
                 let kind = e.get_control_type().map(kind_name).unwrap_or("element");
                 let rect = Rect::from_ltrb(r.get_left(), r.get_top(), r.get_right(), r.get_bottom());
                 return Ok(Some(Element { id: 0, name, kind, rect, source }));

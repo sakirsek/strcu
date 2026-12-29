@@ -790,7 +790,7 @@ impl Engine {
 
 impl AppRef {
     pub fn of(w: &window::WindowInfo) -> AppRef {
-        if w.class == "Shell_TrayWnd" {
+        if window::is_taskbar(w) {
             return AppRef { process: w.process.clone(), name: String::new(), title: String::new(), taskbar: true };
         }
         let name = if w.app.is_empty() { w.title.clone() } else { w.app.clone() };

@@ -225,7 +225,9 @@ async fn main() {
     let cli = Cli::parse();
     // Started without a command (a double-click): on error keep the window open so the message can be read
     let own_window = cli.cmd.is_none();
-    if let Err(e) = run(cli).await {
+    let done = run(cli).await;
+    uia::rest();
+    if let Err(e) = done {
         let lang = i18n::term();
         eprintln!("{}", lang.render(&Msg::new("term.error").with("msg", i18n::from_error(&e))));
         if own_window {

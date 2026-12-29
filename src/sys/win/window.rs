@@ -197,6 +197,10 @@ pub fn taskbar() -> Option<WindowInfo> {
     Some(info_of(h))
 }
 
+pub fn is_taskbar(w: &WindowInfo) -> bool {
+    w.class == "Shell_TrayWnd"
+}
+
 /// The top-level window at a point of the screen.
 pub fn root_at(x: i32, y: i32) -> isize {
     unsafe { GetAncestor(WindowFromPoint(POINT { x, y }), GA_ROOT).0 as isize }
