@@ -370,6 +370,10 @@ mod tests {
 
     #[test]
     fn the_clipboard_is_the_one_the_person_sees() {
+        // A computer that only builds StrCu has no session, and so no clipboard
+        if cfg!(target_os = "linux") && std::env::var_os("WAYLAND_DISPLAY").is_none() {
+            return;
+        }
         let hand = Hand::new();
         // Whatever is on it belongs to whoever is at the computer: it goes back before anything is checked
         let Did::Clip { text: before } = hand.ask(Job::Clip).unwrap() else { panic!("another answer") };

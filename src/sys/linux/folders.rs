@@ -28,7 +28,12 @@ pub fn of(root: Root) -> Result<PathBuf> {
     };
     let home = home().context("the home folder")?;
     let written = xdg("XDG_CONFIG_HOME", ".config").and_then(|c| std::fs::read_to_string(c.join("user-dirs.dirs")).ok());
-    Ok(written.and_then(|text| user_dir(&text, name, &home)).unwrap_or_else(|| home.join(usual)))
+    let dir = written.and_then(|text| user_dir(&text, name, &home)).unwrap_or_else(|| home.join(usual));
+    // Files from the phone go in here, and nothing makes it before the first program that saves something does
+    if matches!(root, Root::Downloads) && home.is_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+    }
+    Ok(dir)
 }
 
 /// One folder out of `user-dirs.dirs`: lines like `XDG_DOWNLOAD_DIR="$HOME/Downloads"`, the last one counting.
