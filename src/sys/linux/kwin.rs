@@ -121,11 +121,18 @@ impl Window {
     }
 }
 
+/// How PipeWire knows a stream: by a number of its own, or by its node's where KWin does not tell that (before 6.7).
+#[derive(Clone, Copy, Debug)]
+pub enum Known {
+    Serial(u64),
+    Node(u32),
+}
+
 /// What became of a stream that was asked for.
 #[derive(Clone)]
 enum Stream {
     Asked,
-    Is(u64),
+    Is(Known),
     Over(String),
 }
 
@@ -181,7 +188,7 @@ impl Kwin {
         let windows: OrgKdePlasmaWindowManagement = globals.bind(&qh, 17..=18, ()).context("KWin's windows")?;
         // Their order is told when it changes; the one there is now has to be asked for
         windows.get_stacking_order(&qh, Mutex::default());
-        let cast = globals.bind(&qh, 6..=6, ()).context("KWin's screencast")?;
+        let cast = globals.bind(&qh, 5..=6, ()).context("KWin's screencast")?;
         let fake: OrgKdeKwinFakeInput = globals.bind(&qh, 6..=6, ()).context("KWin's mouse and keyboard")?;
         fake.authenticate(crate::brand::NAME.into(), "the panel is used as the mouse and keyboard".into());
         let (seat, idle): (wl_seat::WlSeat, ExtIdleNotifierV1) = (globals.bind(&qh, 1..=1, ())?, globals.bind(&qh, 2..=2, ())?);
@@ -232,8 +239,8 @@ impl Kwin {
         }))
     }
 
-    /// Asks for the picture of a screen: the stream, and the serial number PipeWire knows it by.
-    pub fn stream(&self, screen: u32) -> Result<(ZkdeScreencastStreamUnstableV1, u64)> {
+    /// Asks for the picture of a screen: the stream, and how PipeWire knows it.
+    pub fn stream(&self, screen: u32) -> Result<(ZkdeScreencastStreamUnstableV1, Known)> {
         let output = self.shared.seen().outputs.get(&screen).map(|o| o.proxy.clone());
         let output = output.ok_or_else(|| Msg::new("err.screen_unavailable"))?;
         let stream = self.cast.stream_output(&output, POINTER_BESIDE, &self.qh, ());
@@ -243,7 +250,7 @@ impl Kwin {
         self.conn.flush()?;
         let answer = self.wait(ANSWER, |s| s.streams.get(&id).filter(|s| !matches!(s, Stream::Asked)).cloned());
         match answer {
-            Some(Stream::Is(serial)) => Ok((stream, serial)),
+            Some(Stream::Is(known)) => Ok((stream, known)),
             other => {
                 self.end_stream(&stream);
                 let why = if let Some(Stream::Over(why)) = other { why } else { "no answer from KWin".into() };
@@ -491,7 +498,10 @@ impl Dispatch<ZkdeScreencastStreamUnstableV1, ()> for Ear {
     ) {
         use zkde_screencast_stream_unstable_v1::Event;
         let now = match e {
-            Event::Serial { object_serial_hi: hi, object_serial_low: low } => Stream::Is((hi as u64) << 32 | low as u64),
+            Event::Serial { object_serial_hi: hi, object_serial_low: low } => {
+                Stream::Is(Known::Serial((hi as u64) << 32 | low as u64))
+            }
+            Event::Created { node } if stream.version() < 6 => Stream::Is(Known::Node(node)),
             Event::Failed { error } => Stream::Over(error),
             Event::Closed => Stream::Over("KWin ended the stream".into()),
             Event::Created { .. } => return,

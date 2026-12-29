@@ -132,7 +132,7 @@ static const struct pw_stream_events EVENTS = {
     .process = on_process,
 };
 
-static bool open_stream(struct cast *c, int fd, const char *serial, uint32_t fps) {
+static bool open_stream(struct cast *c, int fd, const char *serial, uint32_t node, uint32_t fps) {
     c->core = fd < 0 ? pw_context_connect(c->context, NULL, 0) : pw_context_connect_fd(c->context, fd, NULL, 0);
     if (!c->core)
         return false;
@@ -155,7 +155,7 @@ static bool open_stream(struct cast *c, int fd, const char *serial, uint32_t fps
             SPA_FORMAT_VIDEO_maxFramerate, SPA_POD_CHOICE_RANGE_Fraction(
                 &SPA_FRACTION(fps, 1), &SPA_FRACTION(1, 1), &SPA_FRACTION(fps, 1))),
     };
-    return pw_stream_connect(c->stream, PW_DIRECTION_INPUT, PW_ID_ANY,
+    return pw_stream_connect(c->stream, PW_DIRECTION_INPUT, serial ? PW_ID_ANY : node,
                PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS, params, 1) >= 0;
 }
 
@@ -176,9 +176,10 @@ void cast_close(struct cast *c) {
     free(c);
 }
 
-// Starts taking the stream PipeWire knows under this serial number. NULL if PipeWire cannot be reached. `fd` is a
-// connection to it, which is PipeWire's to close from here on; -1 to open one the usual way.
-struct cast *cast_open(int fd, const char *serial, uint32_t fps) {
+// Starts taking the stream PipeWire knows under this serial number, or without one (NULL) the stream of this node. NULL if
+// PipeWire cannot be reached. `fd` is a connection to it, which is PipeWire's to close from here on; -1 to open one the
+// usual way.
+struct cast *cast_open(int fd, const char *serial, uint32_t node, uint32_t fps) {
     pw_init(NULL, NULL);
     struct cast *c = calloc(1, sizeof *c);
     if (!c) {
@@ -191,7 +192,7 @@ struct cast *cast_open(int fd, const char *serial, uint32_t fps) {
     bool ok = c->context && pw_thread_loop_start(c->loop) >= 0;
     if (ok) {
         pw_thread_loop_lock(c->loop);
-        ok = open_stream(c, fd, serial, fps);
+        ok = open_stream(c, fd, serial, node, fps);
         pw_thread_loop_unlock(c->loop);
     } else if (fd >= 0) {
         close(fd);
