@@ -99,8 +99,10 @@ fn version_of(v: &str) -> Option<(u32, u32, u32)> {
     p.next().is_none().then_some(v)
 }
 
+/// A version tried before its release (2.4.0-rc.1) is older than the release itself.
 fn newer(candidate: &str, than: &str) -> bool {
-    matches!((version_of(candidate), version_of(than)), (Some(a), Some(b)) if a > b)
+    let (than, before) = than.split_once('-').map_or((than, false), |(v, _)| (v, true));
+    matches!((version_of(candidate), version_of(than)), (Some(a), Some(b)) if a > b || before && a == b)
 }
 
 #[derive(Deserialize)]
@@ -506,6 +508,9 @@ mod tests {
         assert!(!newer("2.2.0", "2.2.1"));
         assert!(!newer("2.3", "2.2.1"));
         assert!(!newer("2.3.0-rc1", "2.2.1"));
+        // Somebody trying a version before its release is offered the release
+        assert!(newer("2.3.0", "2.3.0-rc.1") && newer("2.3.1", "2.3.0-rc.1"));
+        assert!(!newer("2.2.9", "2.3.0-rc.1") && !newer("2.3.0", "2.3.0"));
     }
 
     #[test]
