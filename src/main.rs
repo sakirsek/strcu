@@ -65,6 +65,10 @@ enum Cmd {
     #[cfg(target_os = "linux")]
     #[command(hide = true)]
     Eyes,
+    /// Installs a newer version, started by the service as root when the panel or the window asks for it
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Update { version: String },
     /// Change the panel password (asks for the current one; as administrator, sets a new one without it)
     Passwd {
         /// Read the passwords from standard input, one per line: the current one first if there is one
@@ -247,7 +251,10 @@ async fn start() -> Result<()> {
     window::set_console_title(window::CONSOLE_TITLE);
     // Any number of windows may be open; each only looks at the running StrCu
     if std::io::stdout().is_terminal() {
-        return tui::run().await;
+        tui::run().await?;
+        #[cfg(target_os = "linux")]
+        sys::installer::after_window()?;
+        return Ok(());
     }
     // No terminal (a task with its output sent elsewhere). With the service installed another StrCu would only
     // fight it for the port and the tunnel, so the running one's state is written out instead.
@@ -291,6 +298,8 @@ async fn run(cli: Cli) -> Result<()> {
         Cmd::Agent => agent::run()?,
         #[cfg(target_os = "linux")]
         Cmd::Eyes => sys::eyes::run()?,
+        #[cfg(target_os = "linux")]
+        Cmd::Update { version } => release::run_update(&version).await?,
         Cmd::Passwd { stdin } => passwd(stdin)?,
         Cmd::Tunnel { cmd } => tunnel_cmd(cmd)?,
         Cmd::Doctor { json } => doctor(json)?,

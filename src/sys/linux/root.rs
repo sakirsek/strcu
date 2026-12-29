@@ -43,6 +43,10 @@ pub enum Ask {
     OpenPort(u16),
     /// Stops the service, and the panel with it
     Stop,
+    /// Installs this version, if it is the newest release and newer than the one that runs (release.rs)
+    Update(String),
+    /// How the update went has been read: its files can go
+    UpdateSeen,
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]
@@ -130,6 +134,21 @@ impl Started {
                 firewall::open(port)?;
             }
             Ask::Stop => service::stop_soon()?,
+            // Which program that is, root finds out for itself: the panel only names the version
+            Ask::Update(version) => {
+                anyhow::ensure!(crate::release::is_version(&version), "not a version");
+                service::start_update(&version)?;
+            }
+            Ask::UpdateSeen => {
+                // The installer has ended, and what started it is about to
+                for _ in 0..20 {
+                    if !service::update_runs() {
+                        crate::release::clear();
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
         }
         Ok((Said::Done, None))
     }

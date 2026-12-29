@@ -51,6 +51,11 @@ pub fn alive(pid: u32) -> bool {
     }
 }
 
+/// Takes the files of an update away once they have been read.
+pub fn clear(dir: &Path) {
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// The copy of install.ps1 the installer keeps beside the program; Uninstall in Installed apps runs it too.
 pub fn uninstaller() -> PathBuf {
     let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());

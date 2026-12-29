@@ -10,6 +10,7 @@ use anyhow::{Context, Result, bail};
 use rustix::process::{Pid, Signal, kill_process};
 
 use super::{root, session, token};
+use crate::i18n::Msg;
 use crate::sys::service::State;
 
 /// `strcu.service`, or `strcudev.service` in a development build.
@@ -95,6 +96,35 @@ pub fn stop() -> Result<()> {
         return root::ask(root::Ask::Stop);
     }
     if installed() { systemctl("stop") } else { Ok(()) }
+}
+
+/// The update's own unit: the service it belongs to is stopped on the way.
+fn update_unit() -> String {
+    format!("{}-update.service", crate::brand::KEY.to_lowercase())
+}
+
+/// Starts `strcu update <version>` beside the service. There is one at a time.
+pub fn start_update(version: &str) -> Result<()> {
+    if update_runs() {
+        bail!(Msg::new("err.update_busy"));
+    }
+    let program = std::env::current_exe()?;
+    let done = Command::new("systemd-run")
+        .args(["--quiet", "--collect", "--service-type=exec", "--unit", &update_unit(), "--description=StrCu's update"])
+        .arg(program)
+        .args(["update", version])
+        .stdin(Stdio::null())
+        .output()
+        .context(Msg::new("err.update_start"))?;
+    if !done.status.success() {
+        bail!(Msg::new("err.update_start"));
+    }
+    Ok(())
+}
+
+pub fn update_runs() -> bool {
+    let said = Command::new("systemctl").args(["is-active", &update_unit()]).stdin(Stdio::null()).output();
+    said.is_ok_and(|s| matches!(s.stdout.trim_ascii(), b"active" | b"activating" | b"deactivating"))
 }
 
 /// The same for the service itself, which cannot wait for its own end.

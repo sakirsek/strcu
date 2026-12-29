@@ -5,16 +5,20 @@
 //! somebody presses Check in the panel. A newer one is offered: the panel shows a bar and a card under More, the
 //! window a line on its main screen. Nothing is installed until somebody says so there.
 //!
-//! Taking it is the update the install line does, only started from here. The release's strcu.exe, its SHA-256
-//! and its install.ps1 come down into the settings folder, where only the computer and the administrators may
-//! write; the program has to match the SHA-256 and the script has to be whole. Then the installer's administrator
-//! half runs with the computer's rights StrCu already has, so there is no approval to give and no command to
-//! type. It stops this StrCu, puts the new program in place and starts it again, and the StrCu that starts reads
-//! how it went and writes it in the log (`conclude`).
+//! Taking it is the update the install line does, only started from here. The release's program, its SHA-256 and
+//! its installer come down into a folder where only the computer and the administrators may write; the program has
+//! to match the SHA-256 and the script has to be whole. Then the installer's administrator half runs with the
+//! computer's rights StrCu already has, so there is no approval to give and no command to type. It stops this
+//! StrCu, puts the new program in place and starts it again, and the StrCu that starts reads how it went and
+//! writes it in the log (`conclude`).
+//!
+//! On Linux the panel has none of those rights. It asks the service for a version, and what looks the release up
+//! again, downloads it and installs it is a process of root's own (`run_update`): the panel cannot hand it a program.
 //!
 //! What it trusts is what the install line trusts: the release on GitHub and the SHA-256 published with it.
 
 use std::path::{Path, PathBuf};
+use std::process::ExitStatus;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -22,9 +26,11 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::i18n::{self, Msg};
+#[cfg(target_os = "linux")]
+use crate::i18n::Written;
 use crate::log::ActionLog;
 use crate::sys::installer::{self, alive};
-use crate::{brand, config, download};
+use crate::{brand, download};
 
 /// Where releases are looked for. A development build asks a server on this computer that stands in for
 /// GitHub while the update is tried out, so trying it never installs a real release over the real StrCu.
@@ -47,12 +53,21 @@ const FAILURE_STANDS: Duration = Duration::from_secs(10);
 const INSTALLER_END: Duration = Duration::from_secs(3 * 60);
 
 /// The files of a release the update needs, and what it keeps beside them.
+#[cfg(windows)]
 const EXE: &str = "strcu.exe";
+#[cfg(windows)]
 const SUM: &str = "strcu.exe.sha256";
+#[cfg(windows)]
 const SCRIPT: &str = "install.ps1";
-/// What the installer says, line by line ("Color<tab>text"; see `Say` in install.ps1)
+#[cfg(target_os = "linux")]
+const EXE: &str = "strcu-linux-x86_64";
+#[cfg(target_os = "linux")]
+const SUM: &str = "strcu-linux-x86_64.sha256";
+#[cfg(target_os = "linux")]
+const SCRIPT: &str = "install.sh";
+/// What the installer says, line by line ("Color<tab>text"; see `Say` in install.ps1 and `tell` in install.sh)
 const SAID: &str = "install.log";
-/// What PowerShell itself writes: an error before the installer could say anything
+/// What the shell itself writes: an error before the installer could say anything
 const ERRORS: &str = "install-errors.txt";
 /// Which update was started, for the StrCu that comes after it
 const PENDING: &str = "pending.json";
@@ -66,8 +81,15 @@ fn download_url(tag: &str, name: &str) -> String {
 }
 
 /// In the settings folder, where only the computer and the administrators may write.
+#[cfg(windows)]
 fn folder() -> PathBuf {
-    config::data_dir().join("update")
+    crate::config::data_dir().join("update")
+}
+
+/// Root's own: the settings folder is the panel's. Gone when the computer restarts.
+#[cfg(target_os = "linux")]
+fn folder() -> PathBuf {
+    Path::new("/run").join(format!("{}-update", brand::KEY.to_lowercase()))
 }
 
 /// "2.3.1" as numbers, to tell which is newer.
@@ -162,18 +184,19 @@ fn sha_in(text: &str) -> Option<String> {
     (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
 }
 
-/// Is this the whole installer? The same test install.ps1 makes of itself (`Is-Whole`): long enough, the
-/// administrator half in it, and its last line the mark that ends it. Plain ASCII, as it is written.
+/// Is this the whole installer? The same test it makes of itself (`Is-Whole` in install.ps1, `whole` in install.sh):
+/// long enough, the administrator half in it, and its last line the mark that ends it. install.ps1 is plain ASCII.
 fn whole(script: &[u8]) -> bool {
     let Ok(text) = std::str::from_utf8(script) else { return false };
-    text.is_ascii()
-        && text.len() > 15000
-        && text.contains("function Install-System")
+    let half = if cfg!(windows) { "function Install-System" } else { "\ninstall_system()" };
+    (text.is_ascii() || !cfg!(windows))
+        && text.len() > if cfg!(windows) { 15000 } else { 10000 }
+        && text.contains(half)
         && text.lines().rev().find(|l| !l.trim().is_empty()).map(str::trim) == Some("# STRCU-INSTALLER-END")
 }
 
 /// Why the installer stopped: its last red line, written in the language it found, or else the first line of an
-/// error PowerShell wrote before the installer could say anything. The line's own "Failed:" is left out: the
+/// error the shell wrote before the installer could say anything. The line's own "Failed:" is left out: the
 /// panel and the log say that already.
 fn why_it_failed(dir: &Path) -> Option<String> {
     let said = std::fs::read_to_string(dir.join(SAID)).unwrap_or_default();
@@ -276,34 +299,34 @@ impl Releases {
             let reason = i18n::from_error(&e);
             log.add(Msg::new("ev.update_failed").with("version", &release.version).with("reason", reason.clone()), false);
             *me.doing.lock().unwrap() = Doing::Failed { version: release.version.clone(), reason };
-            let _ = std::fs::remove_dir_all(folder());
+            installer::clear(&folder());
         });
         Ok(())
     }
 
-    /// Brings the release's files and runs the installer; returns only when the installer has ended while this
-    /// StrCu still runs, which means it did not get as far as replacing it.
+    /// Installs the release; returns only when the installer has ended while this StrCu still runs, which means it
+    /// did not get as far as replacing it.
+    #[cfg(windows)]
     async fn install(&self, r: &Release) -> Result<()> {
-        let dir = folder();
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir)?;
-        let quiet = &|_| {};
-        let fetch = |f: &File, sha256: Option<String>| download::Remote { url: f.url.clone(), size: f.size, sha256 };
-        download::fetch(&fetch(&r.sum, None), &dir.join(SUM), SUM, quiet).await?;
-        let sha256 = sha_in(&std::fs::read_to_string(dir.join(SUM))?).context(Msg::new("err.update_release"))?;
-        download::fetch(&fetch(&r.exe, Some(sha256)), &dir.join(EXE), EXE, quiet).await?;
-        download::fetch(&fetch(&r.script, None), &dir.join(SCRIPT), SCRIPT, quiet).await?;
-        if !whole(&std::fs::read(dir.join(SCRIPT))?) {
-            bail!(Msg::new("err.update_script"));
+        let started = || *self.doing.lock().unwrap() = Doing::Installing { version: r.version.clone() };
+        let ended = bring_and_install(r, started).await?;
+        bail!(Msg::new("upd.installer_ended").with("code", ended.code().unwrap_or(-1).to_string()))
+    }
+
+    /// Has the service install it, and follows how that goes. Returns only when it has ended while this StrCu still
+    /// runs.
+    #[cfg(target_os = "linux")]
+    async fn install(&self, r: &Release) -> Result<()> {
+        installer::start_update(&r.version)?;
+        while installer::updating() {
+            if folder().join(PENDING).exists() {
+                *self.doing.lock().unwrap() = Doing::Installing { version: r.version.clone() };
+            }
+            tokio::time::sleep(Duration::from_millis(500)).await;
         }
-        *self.doing.lock().unwrap() = Doing::Installing { version: r.version.clone() };
-        let mut installer = installer::run(&dir, SCRIPT, SAID, ERRORS)?;
-        let pending = Pending { from: RUNNING.into(), to: r.version.clone(), pid: installer.id() };
-        crate::paths::write_atomic(&dir.join(PENDING), serde_json::to_string(&pending)?.as_bytes())?;
-        let ended = tokio::task::spawn_blocking(move || installer.wait()).await??;
-        match why_it_failed(&dir) {
-            Some(why) => bail!(Msg::new("upd.installer_said").with("text", why)),
-            None => bail!(Msg::new("upd.installer_ended").with("code", ended.code().unwrap_or(-1).to_string())),
+        match crate::paths::read_text(&folder().join(WHY)).ok().and_then(|s| serde_json::from_str::<Written>(&s).ok()) {
+            Some(why) => bail!(why.msg()),
+            None => bail!(Msg::new("upd.no_reason")),
         }
     }
 
@@ -314,7 +337,7 @@ impl Releases {
         let pending = crate::paths::read_text(&dir.join(PENDING)).ok().and_then(|s| serde_json::from_str::<Pending>(&s).ok());
         let Some(p) = pending else {
             // Files of an update that never got as far as starting its installer
-            let _ = std::fs::remove_dir_all(&dir);
+            installer::clear(&dir);
             return;
         };
         let came = p.to == RUNNING;
@@ -337,7 +360,7 @@ impl Releases {
             log.add(Msg::new("ev.update_failed").with("version", &p.to).with("reason", reason.clone()), false);
             *self.doing.lock().unwrap() = Doing::Failed { version: p.to, reason };
         }
-        let _ = std::fs::remove_dir_all(&dir);
+        installer::clear(&dir);
     }
 
     /// Looks for a newer release now, unless the last look's answer still stands.
@@ -384,6 +407,71 @@ impl Releases {
     }
 }
 
+/// Brings the release's files and runs the installer to its end; `started` is told when it starts. An installer that
+/// says why it stopped is an error.
+async fn bring_and_install(r: &Release, started: impl FnOnce()) -> Result<ExitStatus> {
+    let dir = folder();
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir)?;
+    let quiet = &|_| {};
+    let fetch = |f: &File, sha256: Option<String>| download::Remote { url: f.url.clone(), size: f.size, sha256 };
+    download::fetch(&fetch(&r.sum, None), &dir.join(SUM), SUM, quiet).await?;
+    let sha256 = sha_in(&std::fs::read_to_string(dir.join(SUM))?).context(Msg::new("err.update_release"))?;
+    download::fetch(&fetch(&r.exe, Some(sha256)), &dir.join(EXE), EXE, quiet).await?;
+    download::fetch(&fetch(&r.script, None), &dir.join(SCRIPT), SCRIPT, quiet).await?;
+    if !whole(&std::fs::read(dir.join(SCRIPT))?) {
+        bail!(Msg::new("err.update_script"));
+    }
+    started();
+    let mut installer = installer::run(&dir, SCRIPT, SAID, ERRORS)?;
+    let pending = Pending { from: RUNNING.into(), to: r.version.clone(), pid: installer.id() };
+    crate::paths::write_atomic(&dir.join(PENDING), serde_json::to_string(&pending)?.as_bytes())?;
+    let ended = tokio::task::spawn_blocking(move || installer.wait()).await??;
+    match why_it_failed(&dir) {
+        Some(why) => bail!(Msg::new("upd.installer_said").with("text", why)),
+        None => Ok(ended),
+    }
+}
+
+/// Why an update did not go through, left by root's process for the panel that asked for it.
+#[cfg(target_os = "linux")]
+const WHY: &str = "why.json";
+
+/// `strcu update <version>`, started by the service as a process of its own: nothing is installed but the newest
+/// release, and only if it is that version and newer than the StrCu here.
+#[cfg(target_os = "linux")]
+pub async fn run_update(version: &str) -> Result<()> {
+    let done = async {
+        let release = newest().await?;
+        if release.version != version || !newer(&release.version, RUNNING) {
+            bail!(Msg::new("err.update_gone"));
+        }
+        let ended = bring_and_install(&release, || {}).await?;
+        if !ended.success() {
+            bail!(Msg::new("upd.installer_ended").with("code", ended.code().unwrap_or(-1).to_string()));
+        }
+        Ok(())
+    };
+    let done = done.await;
+    if let Err(e) = &done {
+        std::fs::create_dir_all(folder())?;
+        crate::paths::write_atomic(&folder().join(WHY), serde_json::to_string(&Written::of(e))?.as_bytes())?;
+    }
+    done
+}
+
+/// Takes the update's folder away. Root's to do.
+#[cfg(target_os = "linux")]
+pub fn clear() {
+    let _ = std::fs::remove_dir_all(folder());
+}
+
+/// A version as a release has it, and nothing else: the panel may ask root for this much.
+#[cfg(target_os = "linux")]
+pub fn is_version(v: &str) -> bool {
+    v.len() < 20 && version_of(v).is_some_and(|(a, b, c)| v == format!("{a}.{b}.{c}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -396,9 +484,9 @@ mod tests {
                 "draft": false,
                 "prerelease": false,
                 "assets": [
-                    {{"name": "install.ps1", "size": 31000, "browser_download_url": "{base}/install.ps1"}},
-                    {{"name": "strcu.exe", "size": 9000000, "browser_download_url": "{base}/strcu.exe"}},
-                    {{"name": "strcu.exe.sha256", "size": 76, "browser_download_url": "{base}/strcu.exe.sha256"}},
+                    {{"name": "{SCRIPT}", "size": 31000, "browser_download_url": "{base}/{SCRIPT}"}},
+                    {{"name": "{EXE}", "size": 9000000, "browser_download_url": "{base}/{EXE}"}},
+                    {{"name": "{SUM}", "size": 76, "browser_download_url": "{base}/{SUM}"}},
                     {{"name": "THIRD-PARTY-NOTICES.txt", "size": 1, "browser_download_url": "{base}/THIRD-PARTY-NOTICES.txt"}}
                 ]
             }}"#
@@ -439,9 +527,9 @@ mod tests {
         assert_eq!(code(&release_json("2.3.0")), "err.update_release");
         assert_eq!(code(&release_json("v2.3")), "err.update_release");
         // A file from anywhere else, or one missing
-        let elsewhere = json.replacen(&format!("v2.3.0/{EXE}\""), "x/strcu.exe\"", 1);
+        let elsewhere = json.replacen(&format!("v2.3.0/{EXE}\""), "x/strcu\"", 1);
         assert_eq!(code(&elsewhere), "err.update_release");
-        assert_eq!(code(&json.replace("install.ps1", "install-new.ps1")), "err.update_release");
+        assert_eq!(code(&json.replace(SCRIPT, "install-new")), "err.update_release");
     }
 
     #[test]
@@ -455,7 +543,10 @@ mod tests {
     #[test]
     fn only_the_whole_installer_is_run() {
         // The installer of this very StrCu is whole, by the same test it makes of itself
+        #[cfg(windows)]
         let ours = include_str!("../install.ps1");
+        #[cfg(target_os = "linux")]
+        let ours = include_str!("../install.sh");
         assert!(whole(ours.as_bytes()));
         // Cut short, or not the installer at all
         assert!(!whole(&ours.as_bytes()[..ours.len() / 2]));
@@ -485,13 +576,26 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "not written for Linux yet")]
+    #[cfg(target_os = "linux")]
+    fn the_panel_can_name_a_version_and_nothing_else() {
+        assert!(is_version("2.3.6") && is_version("10.0.12"));
+        for v in ["", "2.3", "2.3.6.1", "02.3.6", "2.3.+6", " 2.3.6", "2.3.6 --help", "../../tmp", "2.3.6-rc.1"] {
+            assert!(!is_version(v), "{v:?}");
+        }
+    }
+
+    #[test]
     fn an_installer_that_fails_before_it_speaks_still_says_why() {
         // The way the update starts the installer, with a script that fails before its first line is said, as
         // install.ps1 once did where the computer's account has no desktop
         let dir = std::env::temp_dir().join(format!("strcu-release-errors-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join(SCRIPT), "$ErrorActionPreference = 'Stop'\r\n$x = Join-Path '' 'StrCu.lnk'\r\n").unwrap();
+        let fails = if cfg!(windows) {
+            "$ErrorActionPreference = 'Stop'\r\n$x = Join-Path '' 'StrCu.lnk'\r\n"
+        } else {
+            "set -eu\nJoin-Path '' StrCu.lnk\n"
+        };
+        std::fs::write(dir.join(SCRIPT), fails).unwrap();
         let ended = installer::run(&dir, SCRIPT, SAID, ERRORS).unwrap().wait().unwrap();
         assert!(!ended.success());
         let why = why_it_failed(&dir).unwrap();
