@@ -95,6 +95,16 @@ pub fn off() {
     }
 }
 
+/// The same, and also when it was a StrCu that was stopped before it could: only for one who knows that no other StrCu
+/// is looking at windows now.
+pub fn put_back() {
+    off();
+    let Some(left) = note().filter(|n| n.exists()) else { return };
+    if Connection::session().map_err(Into::into).and_then(|c| turn(&c, false)).is_ok() {
+        let _ = fs::remove_file(left);
+    }
+}
+
 /// Whether it was turned on just now, so that a program which says nothing may still be about to.
 pub fn is_fresh() -> bool {
     held().as_ref().is_some_and(|on| on.since.elapsed() < START)

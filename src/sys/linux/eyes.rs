@@ -38,7 +38,7 @@ enum Ask {
     /// What an app is called, in the session's language
     AppName(String),
     Look(Asked),
-    /// The panel is about to end
+    /// Nobody looks at windows any more
     Rest,
 }
 
@@ -79,7 +79,7 @@ fn answer(ask: Ask, bus: &mut Option<Bus>) -> Result<(Said, Option<UnixStream>)>
         Ask::AppName(id) => (Said::Name(apps::name_of(&id)), None),
         Ask::Look(what) => (Said::Things(look_with(bus, &what)?), None),
         Ask::Rest => {
-            switch::off();
+            switch::put_back();
             (Said::Done, None)
         }
     })
@@ -233,6 +233,12 @@ pub fn keep_awake() {
     std::thread::spawn(|| {
         loop {
             let _ = OPENING.ask(&Ask::Awake);
+            // The one that looks may have been stopped, here or before the computer was started again
+            if let Ok(looking) = LOOKING.0.try_lock()
+                && looking.as_ref().is_none_or(|p| p.has_stopped())
+            {
+                let _ = OPENING.ask(&Ask::Rest);
+            }
             std::thread::sleep(AGAIN);
         }
     });
