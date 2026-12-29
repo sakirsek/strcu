@@ -26,6 +26,7 @@ pub mod power;
 pub mod proc;
 pub mod screen;
 pub mod service;
+mod session;
 pub mod sign;
 pub mod token;
 pub mod uia;
