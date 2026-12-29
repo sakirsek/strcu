@@ -1,4 +1,4 @@
-//! `strcu licenses`: the licenses of the third-party software built into strcu.exe, carried by the exe itself.
+//! `strcu licenses`: the licenses of the third-party software built into StrCu, carried by the program itself.
 
 /// Made by cargo-about from Cargo.lock (see about.toml)
 const CRATES: &str = include_str!("../THIRD-PARTY-NOTICES.txt");

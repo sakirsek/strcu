@@ -1,4 +1,4 @@
-# Third-party notices for strcu.exe, made by cargo-about 0.9 (`cargo install cargo-about --locked --features cli`):
+# Third-party notices for StrCu, made by cargo-about 0.9 (`cargo install cargo-about --locked --features cli`):
 #   cargo about generate about.hbs -o THIRD-PARTY-NOTICES.txt
 # Licenses are tried in this order for crates with a choice; MIT first keeps the file short.
 accepted = [
@@ -20,7 +20,7 @@ accepted = [
 ]
 # StrCu itself (publish = false) is not third-party; leaving it out also keeps the order the same on every machine
 private = { ignore = true }
-# Only what is built into the Windows exe
-targets = ["x86_64-pc-windows-msvc"]
+# Only what is built into the two programs a release has
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
