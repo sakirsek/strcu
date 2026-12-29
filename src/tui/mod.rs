@@ -6,6 +6,8 @@
 
 mod dash;
 mod frame;
+#[cfg(target_os = "linux")]
+mod home;
 mod html;
 pub(crate) mod live;
 mod pair;
@@ -133,7 +135,13 @@ async fn set_up(io: &mut impl Io, live: &mut Live, start: wizard::Start) -> Resu
     let Some(choices) = wizard::run(io, start).await? else { return Ok(Step::Quit) };
     for _ in 0..2 {
         match live.setup(choices.lang.code, choices.password.as_deref(), choices.lan)? {
-            Said::Done(()) => return Ok(Step::Done(())),
+            Said::Done(()) => {
+                #[cfg(target_os = "linux")]
+                if choices.lan && home::ask(io).await == Step::Quit {
+                    return Ok(Step::Quit);
+                }
+                return Ok(Step::Done(()));
+            }
             Said::Failed(said) => {
                 drop_notice(io, &Msg::new("ui.said").with("text", said));
                 return Ok(Step::Back);

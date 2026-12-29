@@ -5,15 +5,20 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 
-use super::firewall::Zones;
+use super::networks::Zones;
 use crate::sys::net::{Client, HomeAddr};
 
-/// Private IPv4 addresses of connected adapters, and whether the firewall has the network as home.
+/// Private IPv4 addresses of connected adapters, and whether the network is marked as home.
 pub fn home_addrs() -> Vec<HomeAddr> {
     let found = addrs();
     let zones = if found.is_empty() { None } else { Zones::open().ok() };
     let home = |adapter: &str| zones.as_ref().is_some_and(|z| z.is_home(adapter));
     found.into_iter().map(|(ip, adapter)| HomeAddr { ip, private: home(&adapter) }).collect()
+}
+
+/// The adapters with such an address.
+pub fn adapters() -> Vec<String> {
+    addrs().into_iter().map(|(_, adapter)| adapter).collect()
 }
 
 /// This computer's name, which the home network may know it by.

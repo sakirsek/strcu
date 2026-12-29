@@ -222,10 +222,15 @@ async fn lan(io: &mut impl Io, live: &mut Live, current: bool) -> Result<Step<Op
         Step::Back => return Ok(Step::Back),
         Step::Quit => return Ok(Step::Quit),
     };
-    if on == current {
-        return Ok(Step::Done(None));
+    let r = if on == current { Step::Done(None) } else { changed(io, live, ipc::Change::Lan(on)).await? };
+    #[cfg(target_os = "linux")]
+    if on && matches!(r, Step::Done(None | Some(Notice::Ok(_)))) {
+        return Ok(match super::home::ask(io).await {
+            Step::Done(None) => r,
+            marked => marked,
+        });
     }
-    changed(io, live, ipc::Change::Lan(on)).await
+    Ok(r)
 }
 
 // ---------- phones ----------

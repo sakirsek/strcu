@@ -146,6 +146,8 @@ pub fn preview(dir: &Path, code: &str) -> Result<Vec<PathBuf>> {
         ("02-setup-password", wizard::password_view(t, Some(2), ["••••••••••••", "••••••"], 1, None)),
         ("03-setup-password-error", wizard::password_view(t, Some(2), ["", ""], 0, Some(&Msg::new("err.passwords_differ")))),
         ("04-setup-lan", wizard::lan_view(t, Some(3), 1, "", None)),
+        #[cfg(target_os = "linux")]
+        ("04b-home-network", super::home::view(t, "Home Wi-Fi", "", None)),
         ("05-setup-remote", wizard::remote_view(t, None, "")),
 
         ("06b-sign-in", super::sign_in_view(t, &super::dots(12), None)),

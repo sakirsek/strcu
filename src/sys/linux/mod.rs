@@ -1,7 +1,4 @@
-//! The operating system layer on Linux.
-//!
-//! What still says `not_yet` is on its way: StrCu builds, starts and is tested here before it can do everything
-//! it does on Windows.
+//! The operating system layer on Linux: KDE Plasma on Wayland, systemd and PipeWire.
 
 mod a11y;
 pub mod acl;
@@ -23,6 +20,7 @@ pub mod instance;
 mod keymap;
 mod kwin;
 pub mod net;
+pub mod networks;
 mod panel;
 mod switch;
 pub mod pipe;
@@ -37,14 +35,5 @@ pub mod token;
 pub mod uia;
 pub mod window;
 
-use anyhow::Result;
-
-use crate::i18n::Msg;
-
 /// Called once at process start: nothing to set up here.
 pub fn init() {}
-
-/// The answer of a part that is not written for Linux yet.
-fn not_yet<T>() -> Result<T> {
-    Err(Msg::new("err.not_on_linux").into())
-}

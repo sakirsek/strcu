@@ -24,7 +24,7 @@ pub mod uia;
 pub mod window;
 
 #[cfg(target_os = "linux")]
-pub use os::eyes;
+pub use os::{eyes, networks};
 pub use os::{
     acl, agent, clipboard, desk, explorer, firewall, folders, icons, init, installer, pipe, proc, token,
 };
