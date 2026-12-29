@@ -17,6 +17,17 @@ use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUn
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY};
 use windows::core::HSTRING;
 
+/// What `png` finds the icon of an app in the Start menu by.
+pub fn of_app(id: &str) -> String {
+    format!(r"shell:AppsFolder\{id}")
+}
+
+/// What `png` finds the icon of a window by. A Store app's window belongs to another program; its app is told by its
+/// title (server/desktop.rs).
+pub fn of_window(w: &crate::sys::window::WindowInfo) -> String {
+    w.path.clone()
+}
+
 /// Icon of a shell path (file path or `shell:AppsFolder\<id>`) as a roughly `size` pixel square PNG.
 pub fn png(path: &str, size: u32) -> Result<Vec<u8>> {
     let path = path.to_string();

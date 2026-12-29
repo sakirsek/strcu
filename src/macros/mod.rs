@@ -416,7 +416,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg_attr(target_os = "linux", ignore = "not written for Linux yet")]
     fn steps_are_checked() {
         let wait = step(Act::Wait(Pause { ms: 1000 }));
         assert!(check(&mac(vec![wait.clone(), step(Act::Repeat { back: 1, times: 3 })]), &[]).is_ok());
@@ -427,7 +426,7 @@ mod tests {
         assert!(check(&mac(vec![step(Act::Key { combo: "ctrl+shift+s".into(), times: 2 })]), &[]).is_ok());
         assert_eq!(code(check(&mac(vec![step(Act::Wait(Pause { ms: 0 }))]), &[])), "err.mac_value");
         assert!(check(&mac(vec![step(Act::Wait(Pause { ms: 1 }))]), &[]).is_ok());
-        assert_eq!(code(check(&mac(vec![step(Act::Open { path: r"C:\x\a.exe".into() })]), &[])), "err.open_program");
+        assert_eq!(code(check(&mac(vec![step(Act::Open { path: if cfg!(windows) { r"C:\x\a.exe" } else { "/x/a.sh" }.into() })]), &[])), "err.open_program");
         assert_eq!(code(check(&mac(vec![step(Act::RunMacro { id: "a".into() })]), &[])), "err.mac_gone");
         let other = mac(vec![]);
         let mut b = mac(vec![step(Act::RunMacro { id: "a".into() })]);

@@ -11,6 +11,8 @@ use zbus::{MatchRule, message::Type};
 
 const LOGIND: &str = "org.freedesktop.login1";
 const SEAT: &str = "/org/freedesktop/login1/seat/seat0";
+const SEAT_KIND: &str = "org.freedesktop.login1.Seat";
+const SESSION_KIND: &str = "org.freedesktop.login1.Session";
 
 #[derive(Clone, Debug)]
 pub struct Front {
@@ -36,6 +38,22 @@ pub fn system() -> Result<Connection> {
     let c = Connection::system().context("the system bus")?;
     *conn = Some(c.clone());
     Ok(c)
+}
+
+/// Where logind has the session on the computer's own screen.
+fn in_front(conn: &Connection) -> Result<OwnedObjectPath> {
+    let ask = (SEAT_KIND, "ActiveSession");
+    let answer = conn.call_method(Some(LOGIND), SEAT, Some("org.freedesktop.DBus.Properties"), "Get", &ask)?;
+    let (_, session): (String, OwnedObjectPath) = answer.body().deserialize::<OwnedValue>()?.try_into()?;
+    anyhow::ensure!(session.as_str() != "/", "no session in front");
+    Ok(session)
+}
+
+/// Locks the session in front, as its own lock button does.
+pub fn lock() -> Result<()> {
+    let conn = system()?;
+    conn.call_method(Some(LOGIND), in_front(&conn)?.as_str(), Some(SESSION_KIND), "Lock", &())?;
+    Ok(())
 }
 
 /// The session on the computer's own screen; None if there is none, or logind cannot be asked. Asked for all the time,
@@ -74,13 +92,9 @@ fn watch(conn: Connection, changes: MessageIterator) {
 }
 
 fn read(conn: &Connection) -> Result<Front> {
-    let get = |path: &str, interface: &str| -> Result<HashMap<String, OwnedValue>> {
-        let all = conn.call_method(Some(LOGIND), path, Some("org.freedesktop.DBus.Properties"), "GetAll", &interface)?;
-        Ok(all.body().deserialize()?)
-    };
-    let mut seat = get(SEAT, "org.freedesktop.login1.Seat")?;
-    let (_, session): (String, OwnedObjectPath) = seat.remove("ActiveSession").context("no session in front")?.try_into()?;
-    let mut s = get(session.as_str(), "org.freedesktop.login1.Session")?;
+    let session = in_front(conn)?;
+    let all = conn.call_method(Some(LOGIND), session.as_str(), Some("org.freedesktop.DBus.Properties"), "GetAll", &SESSION_KIND)?;
+    let mut s: HashMap<String, OwnedValue> = all.body().deserialize()?;
     Ok(Front {
         class: s.remove("Class").context("a session without a class")?.try_into()?,
         locked: s.remove("LockedHint").context("a session without a lock")?.try_into()?,

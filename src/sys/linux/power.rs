@@ -1,12 +1,15 @@
-//! Preventing sleep and session lock state. Locking and shutting down are not written for Linux yet.
+//! Preventing sleep, session lock state, locking, shutting down.
 
 use std::os::fd::OwnedFd;
 use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::Result;
+use anyhow::{Result, bail};
 use zbus::blocking::Connection;
+use zbus::zvariant::OwnedValue;
 
 use super::session;
+use crate::i18n::Msg;
 use crate::sys::power::LockState;
 
 /// KDE's kinds of request (PowerDevil's PolicyAgent): no going to sleep by itself, no turning the display off by itself.
@@ -39,15 +42,7 @@ pub struct DisplayOn(#[allow(dead_code)] OwnedFd);
 
 impl DisplayOn {
     pub fn hold() -> Result<DisplayOn> {
-        let body = ("idle", crate::brand::NAME, "the live view is being watched", "block");
-        let manager = Some("org.freedesktop.login1.Manager");
-        let answer = session::system()?.call_method(
-            Some("org.freedesktop.login1"),
-            "/org/freedesktop/login1",
-            manager,
-            "Inhibit",
-            &body,
-        )?;
+        let answer = logind("Inhibit", &("idle", crate::brand::NAME, "the live view is being watched", "block"))?;
         let held: zbus::zvariant::OwnedFd = answer.body().deserialize()?;
         Ok(DisplayOn(held.into()))
     }
@@ -67,15 +62,42 @@ pub fn is_remote_session() -> bool {
 }
 
 pub fn lock() -> Result<()> {
-    super::not_yet()
+    session::lock()
 }
 
-pub fn shutdown(_secs: u32) -> Result<()> {
-    super::not_yet()
+/// Asks logind, which looks after the computer as a whole.
+fn logind<B: serde::Serialize + zbus::zvariant::DynamicType>(what: &str, with: &B) -> Result<zbus::Message> {
+    let (name, path) = ("org.freedesktop.login1", "/org/freedesktop/login1");
+    Ok(session::system()?.call_method(Some(name), path, Some("org.freedesktop.login1.Manager"), what, with)?)
+}
+
+/// Whether a shutdown is waiting for its time.
+fn shutdown_waits() -> Result<bool> {
+    let ask = ("org.freedesktop.login1.Manager", "ScheduledShutdown");
+    let (name, path) = ("org.freedesktop.login1", "/org/freedesktop/login1");
+    let answer = session::system()?.call_method(Some(name), path, Some("org.freedesktop.DBus.Properties"), "Get", &ask)?;
+    let (kind, _): (String, u64) = answer.body().deserialize::<OwnedValue>()?.try_into()?;
+    Ok(!kind.is_empty())
+}
+
+/// Shuts the computer down after `secs` seconds; `cancel_shutdown` can undo it within that time.
+/// Open apps are closed without saving: with a polite shutdown an app asking "Save changes?" could stop it,
+/// while strcu would already be gone and the computer would stay on without being visible remotely.
+pub fn shutdown(secs: u32) -> Result<()> {
+    if shutdown_waits()? {
+        bail!(Msg::new("err.shutdown_pending"));
+    }
+    let at = SystemTime::now().duration_since(UNIX_EPOCH)? + Duration::from_secs(secs.into());
+    logind("ScheduleShutdown", &("poweroff", at.as_micros() as u64))?;
+    Ok(())
 }
 
 pub fn cancel_shutdown() -> Result<()> {
-    super::not_yet()
+    let was_one: bool = logind("CancelScheduledShutdown", &())?.body().deserialize()?;
+    if !was_one {
+        bail!(Msg::new("err.no_shutdown"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]

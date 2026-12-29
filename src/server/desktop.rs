@@ -15,7 +15,7 @@ use super::{ApiError, ApiResult, AppState, logged, short};
 use crate::agent;
 use crate::i18n::{self, Msg};
 use crate::macros::{Act, AppRef, WinOp};
-use crate::sys::{apps, desk, uia, window};
+use crate::sys::{apps, desk, icons, uia, window};
 
 pub(super) async fn elements(State(st): State<AppState>) -> ApiResult<Json<Vec<uia::Element>>> {
     Ok(Json(st.eyes.run(|ctx| ctx.scanner()?.visible_elements(false)).await?))
@@ -124,7 +124,11 @@ async fn icon_png(st: &AppState, path: String) -> ApiResult<Response> {
     let Some(png) = png else { return Err(ApiError(StatusCode::NOT_FOUND, Msg::new("err.no_icon"))) };
     let mut r = png.as_ref().clone().into_response();
     let h = r.headers_mut();
-    h.insert(header::CONTENT_TYPE, HeaderValue::from_static("image/png"));
+    // An icon theme's are drawings, which could carry a script: opened by itself, one runs nothing
+    let kind = if png.starts_with(b"\x89PNG") { "image/png" } else { "image/svg+xml" };
+    h.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    h.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("default-src 'none'; style-src 'unsafe-inline'; sandbox"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("private, max-age=3600"));
     Ok(r)
 }
@@ -138,11 +142,11 @@ pub(super) async fn window_icon(State(st): State<AppState>, Query(q): Query<Icon
         let list = app_list(&st).await?;
         let t = w.title.to_lowercase();
         match list.iter().find(|a| a.name.to_lowercase() == t) {
-            Some(a) => format!(r"shell:AppsFolder\{}", a.id),
+            Some(a) => icons::of_app(&a.id),
             None => return Err(ApiError(StatusCode::NOT_FOUND, Msg::new("err.no_icon"))),
         }
     } else {
-        w.path
+        icons::of_window(&w)
     };
     icon_png(&st, path).await
 }
@@ -150,7 +154,7 @@ pub(super) async fn window_icon(State(st): State<AppState>, Query(q): Query<Icon
 /// Icon of a Start menu app; only ids in the list.
 pub(super) async fn app_icon(State(st): State<AppState>, Query(q): Query<IconQ>) -> ApiResult<Response> {
     let id = q.id.ok_or_else(|| ApiError(StatusCode::BAD_REQUEST, Msg::new("err.missing").with("name", "id")))?;
-    let path = format!(r"shell:AppsFolder\{id}");
+    let path = icons::of_app(&id);
     // Read first so the cache lock is not held across the await
     let cached = st.icons.lock().unwrap().contains_key(&path);
     if !cached && !app_list(&st).await?.iter().any(|a| a.id == id) {
