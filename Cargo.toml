@@ -44,7 +44,7 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread
 [target.'cfg(target_os = "linux")'.dependencies]
 # The system calls the standard library has no name for
 libc = "0.2"
-rustix = { version = "1", features = ["net", "process", "stdio"] }
+rustix = { version = "1", features = ["event", "fs", "net", "process", "stdio", "thread"] }
 # KWin: the screens, the windows, and the mouse and keyboard StrCu works (kwin.rs)
 wayland-backend = "0.3"
 wayland-client = "0.31"

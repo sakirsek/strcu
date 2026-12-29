@@ -16,7 +16,7 @@ pub fn alive(pid: u32) -> bool {
 
 /// What uninstalls StrCu.
 pub fn uninstaller() -> PathBuf {
-    Path::new("/usr/lib").join(crate::brand::KEY.to_lowercase()).join("uninstall")
+    Path::new("/usr/local/lib").join(crate::brand::KEY.to_lowercase()).join("uninstall")
 }
 
 pub fn start_uninstaller(_script: &Path) -> bool {

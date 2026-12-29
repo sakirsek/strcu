@@ -100,7 +100,8 @@ impl ActionLog {
 
     pub fn add(&self, msg: Msg, ok: bool) {
         let e = LogEntry { time: local_time(), msg, ok };
-        let path = crate::config::data_dir().join("actions.log");
+        let dir = if self.handover { service_dir() } else { crate::config::data_dir() };
+        let path = dir.join("actions.log");
         if std::fs::metadata(&path).is_ok_and(|m| m.len() > FILE_MAX) {
             let _ = std::fs::rename(&path, path.with_extension("old.log"));
         }
@@ -110,7 +111,7 @@ impl ActionLog {
         if self.handover {
             // Only the computer sets the file's rule, as only it closes the folder (paths.rs): StrCu started by
             // a person must go on writing its own log
-            hand_over(&crate::config::data_dir(), &e, crate::ipc::as_system());
+            hand_over(&dir, &e, crate::ipc::as_system());
         }
         let mut r = self.recent.lock().unwrap();
         r.push_front(e);
@@ -170,6 +171,10 @@ pub fn write_panics(log: Arc<ActionLog>) {
     }));
 }
 
+fn service_dir() -> PathBuf {
+    crate::sys::folders::service_log(crate::brand::KEY)
+}
+
 /// Where the service leaves its lines. Empty, in a folder StrCu may not write to, is simply no handover.
 fn handover_path(dir: &Path) -> PathBuf {
     dir.join(HANDOVER)
@@ -177,7 +182,7 @@ fn handover_path(dir: &Path) -> PathBuf {
 
 /// Empties the handover as the service starts; what was in it is in `actions.log` too.
 pub fn start_handover() {
-    let _ = std::fs::remove_file(handover_path(&crate::config::data_dir()));
+    let _ = std::fs::remove_file(handover_path(&service_dir()));
 }
 
 /// Appends one entry. With `open_up` a file it just made is opened to anybody here: it holds nothing secret,
@@ -200,7 +205,7 @@ fn hand_over(dir: &Path, e: &LogEntry, open_up: bool) {
 
 /// What the service has handed over, oldest first. No file, no rights or a half-written line mean nothing.
 pub fn handed_over() -> Vec<LogEntry> {
-    handed_over_in(&crate::config::data_dir())
+    handed_over_in(&service_dir())
 }
 
 fn handed_over_in(dir: &Path) -> Vec<LogEntry> {

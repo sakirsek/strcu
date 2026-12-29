@@ -170,7 +170,7 @@ pub fn get() -> Result<Arc<Kwin>> {
 
 impl Kwin {
     fn connect() -> Result<Kwin> {
-        let conn = Connection::connect_to_env()?;
+        let conn = super::eyes::open_wayland()?;
         let (globals, mut queue) = registry_queue_init::<Ear>(&conn)?;
         let qh = queue.handle();
         let shared = Arc::new(Shared { seen: Mutex::default(), told: Condvar::new(), over: AtomicBool::new(false) });

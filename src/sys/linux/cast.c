@@ -132,8 +132,8 @@ static const struct pw_stream_events EVENTS = {
     .process = on_process,
 };
 
-static bool open_stream(struct cast *c, const char *serial, uint32_t fps) {
-    c->core = pw_context_connect(c->context, NULL, 0);
+static bool open_stream(struct cast *c, int fd, const char *serial, uint32_t fps) {
+    c->core = fd < 0 ? pw_context_connect(c->context, NULL, 0) : pw_context_connect_fd(c->context, fd, NULL, 0);
     if (!c->core)
         return false;
     c->stream = pw_stream_new(c->core, "strcu", pw_properties_new(PW_KEY_MEDIA_TYPE, "Video", PW_KEY_MEDIA_CATEGORY, "Capture",
@@ -176,19 +176,25 @@ void cast_close(struct cast *c) {
     free(c);
 }
 
-// Starts taking the stream PipeWire knows under this serial number. NULL if PipeWire cannot be reached.
-struct cast *cast_open(const char *serial, uint32_t fps) {
+// Starts taking the stream PipeWire knows under this serial number. NULL if PipeWire cannot be reached. `fd` is a
+// connection to it, which is PipeWire's to close from here on; -1 to open one the usual way.
+struct cast *cast_open(int fd, const char *serial, uint32_t fps) {
     pw_init(NULL, NULL);
     struct cast *c = calloc(1, sizeof *c);
-    if (!c)
+    if (!c) {
+        if (fd >= 0)
+            close(fd);
         return NULL;
+    }
     c->loop = pw_thread_loop_new("strcu-cast", NULL);
     c->context = c->loop ? pw_context_new(pw_thread_loop_get_loop(c->loop), NULL, 0) : NULL;
     bool ok = c->context && pw_thread_loop_start(c->loop) >= 0;
     if (ok) {
         pw_thread_loop_lock(c->loop);
-        ok = open_stream(c, serial, fps);
+        ok = open_stream(c, fd, serial, fps);
         pw_thread_loop_unlock(c->loop);
+    } else if (fd >= 0) {
+        close(fd);
     }
     if (!ok) {
         cast_close(c);

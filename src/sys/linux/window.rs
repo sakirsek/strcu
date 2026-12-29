@@ -12,7 +12,7 @@ use std::{fs, thread};
 use anyhow::{Result, bail};
 
 use super::kwin::{self, ACTIVE, FULLSCREEN, MAXIMIZED, MINIMIZED, Window};
-use super::{apps, panel};
+use super::{eyes, panel};
 use crate::i18n::Msg;
 use crate::sys::Rect;
 use crate::sys::window::{CONSOLE_TITLE, WindowInfo};
@@ -84,8 +84,12 @@ fn all() -> Vec<(bool, WindowInfo)> {
 fn app_name(w: &WindowInfo) -> String {
     static CACHE: OnceLock<Mutex<HashMap<String, Option<String>>>> = OnceLock::new();
     let mut cache = CACHE.get_or_init(Default::default).lock().unwrap();
-    let name = cache.entry(w.class.clone()).or_insert_with(|| apps::name_of(&w.class)).clone();
-    name.unwrap_or_else(|| w.process.clone())
+    if !cache.contains_key(&w.class)
+        && let Ok(name) = eyes::app_name(&w.class)
+    {
+        cache.insert(w.class.clone(), name);
+    }
+    cache.get(&w.class).cloned().flatten().unwrap_or_else(|| w.process.clone())
 }
 
 /// Windows the user would see, sorted top to bottom (z-order).

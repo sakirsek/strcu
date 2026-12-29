@@ -8,7 +8,8 @@ use anyhow::{Result, bail};
 use zbus::blocking::Connection;
 use zbus::zvariant::OwnedValue;
 
-use super::session;
+use super::root::{self, Ask};
+use super::{eyes, session};
 use crate::i18n::Msg;
 use crate::sys::power::LockState;
 
@@ -23,7 +24,14 @@ static AWAKE: Mutex<Option<Connection>> = Mutex::new(None);
 /// display does not turn off either (matters where a dark screen leads to a lock); if false it may, and nothing is
 /// drawn until it is on again (see `DisplayOn`).
 pub fn keep_awake(on: bool, display: bool) {
+    if root::is_there() {
+        return eyes::keep_awake();
+    }
     let mut awake = AWAKE.lock().unwrap_or_else(|e| e.into_inner());
+    // Asked again and again where the session may still be coming up
+    if on && !display && awake.as_ref().is_some_and(|c| !c.is_closed()) {
+        return;
+    }
     *awake = if on { ask_kde(if display { NO_SLEEP | NO_DARK } else { NO_SLEEP }).ok() } else { None };
 }
 
@@ -51,7 +59,7 @@ impl DisplayOn {
 /// The sign-in screen counts as locked: there is nobody's desktop to work on.
 pub fn lock_state() -> LockState {
     match session::front() {
-        Some(f) if f.locked || f.class == "greeter" => LockState::Locked,
+        Some(f) if f.locked || !f.is_users() => LockState::Locked,
         Some(_) => LockState::Unlocked,
         None => LockState::Unknown,
     }
@@ -62,7 +70,7 @@ pub fn is_remote_session() -> bool {
 }
 
 pub fn lock() -> Result<()> {
-    session::lock()
+    if root::is_there() { root::ask(Ask::Lock) } else { session::lock() }
 }
 
 /// Asks logind, which looks after the computer as a whole.
@@ -84,6 +92,9 @@ fn shutdown_waits() -> Result<bool> {
 /// Open apps are closed without saving: with a polite shutdown an app asking "Save changes?" could stop it,
 /// while strcu would already be gone and the computer would stay on without being visible remotely.
 pub fn shutdown(secs: u32) -> Result<()> {
+    if root::is_there() {
+        return root::ask(Ask::Shutdown { secs });
+    }
     if shutdown_waits()? {
         bail!(Msg::new("err.shutdown_pending"));
     }
@@ -93,6 +104,9 @@ pub fn shutdown(secs: u32) -> Result<()> {
 }
 
 pub fn cancel_shutdown() -> Result<()> {
+    if root::is_there() {
+        return root::ask(Ask::CancelShutdown);
+    }
     let was_one: bool = logind("CancelScheduledShutdown", &())?.body().deserialize()?;
     if !was_one {
         bail!(Msg::new("err.no_shutdown"));

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::collections::hash_map::Entry;
 use std::ffi::{CStr, CString, c_char, c_int};
+use std::os::fd::IntoRawFd;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -29,7 +30,7 @@ struct RawCast {
 
 // cast.c
 unsafe extern "C" {
-    fn cast_open(serial: *const c_char, fps: u32) -> *mut RawCast;
+    fn cast_open(fd: c_int, serial: *const c_char, fps: u32) -> *mut RawCast;
     fn cast_close(c: *mut RawCast);
     fn cast_wait(c: *mut RawCast, ms: c_int) -> c_int;
     fn cast_error(c: *mut RawCast) -> *const c_char;
@@ -62,7 +63,15 @@ impl Cast {
     fn start(kwin: &Arc<Kwin>, screen: u32) -> Result<Cast> {
         let (stream, serial) = kwin.stream(screen)?;
         let name = CString::new(serial.to_string()).expect("a number has no zero byte");
-        let raw = unsafe { cast_open(name.as_ptr(), FPS) };
+        let pipewire = match super::eyes::open_pipewire() {
+            Ok(fd) => fd.map_or(-1, |fd| fd.into_raw_fd()),
+            Err(e) => {
+                kwin.end_stream(&stream);
+                return Err(e.context(Msg::new("err.screen_unavailable")));
+            }
+        };
+        // SAFETY: the connection is given away, and the name is there until the call returns
+        let raw = unsafe { cast_open(pipewire, name.as_ptr(), FPS) };
         if raw.is_null() {
             kwin.end_stream(&stream);
             return Err(anyhow!("PipeWire cannot be reached").context(Msg::new("err.screen_unavailable")));

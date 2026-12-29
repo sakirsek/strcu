@@ -51,3 +51,8 @@ pub fn create(dir: &Path) -> std::io::Result<()> {
 pub fn old_data(key: &str) -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join(key.to_lowercase()))
 }
+
+/// Where the service leaves its log: with everything else, in a folder only administrators may write to.
+pub fn service_log(key: &str) -> PathBuf {
+    data(key)
+}

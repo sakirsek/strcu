@@ -70,6 +70,15 @@ pub fn create(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Where the service leaves its log. It is root, and does not write where the panel's account may: a link put there
+/// would lead it anywhere.
+pub fn service_log(key: &str) -> PathBuf {
+    match super::service::installed() {
+        true => Path::new("/var/log").join(key.to_lowercase()),
+        false => data(key),
+    }
+}
+
 /// Where 1.x kept them: it never ran here.
 pub fn old_data(_key: &str) -> Option<PathBuf> {
     None

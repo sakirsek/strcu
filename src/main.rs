@@ -61,6 +61,10 @@ enum Cmd {
     /// The part that works with the signed-in user's own rights, started by the worker
     #[command(hide = true)]
     Agent,
+    /// The panel's helper in the session at the screen, started by the service
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Eyes,
     /// Change the panel password (asks for the current one; as administrator, sets a new one without it)
     Passwd {
         /// Read the passwords from standard input, one per line: the current one first if there is one
@@ -278,12 +282,15 @@ async fn run(cli: Cli) -> Result<()> {
             svc::run()?;
         }
         Cmd::Worker => {
+            sys::service::enter_worker()?;
             paths::ensure().context(Msg::new("err.data_dir"))?;
             power::keep_awake(true, false);
             app::serve_plain(None, true).await?;
         }
         // Started by the worker, with the user's own token and two pipes for talking to it
         Cmd::Agent => agent::run()?,
+        #[cfg(target_os = "linux")]
+        Cmd::Eyes => sys::eyes::run()?,
         Cmd::Passwd { stdin } => passwd(stdin)?,
         Cmd::Tunnel { cmd } => tunnel_cmd(cmd)?,
         Cmd::Doctor { json } => doctor(json)?,

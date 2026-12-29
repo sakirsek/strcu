@@ -1,13 +1,15 @@
-//! StrCu as a systemd service. Asking about it and stopping it is here; the part that finds the screen and starts
-//! the worker there is not written yet.
+//! StrCu as a systemd service: asking about it, stopping it, and the worker it keeps running.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::Mutex;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use rustix::process::{Pid, Signal, kill_process};
 
+use super::{root, session, token};
 use crate::sys::service::State;
 
 /// `strcu.service`, or `strcudev.service` in a development build.
@@ -66,7 +68,11 @@ pub fn state() -> Option<State> {
 
 /// `systemctl start` or `stop`, which return once it is done.
 fn systemctl(what: &str) -> Result<()> {
-    let done = Command::new("systemctl").args([what, &unit()]).stdin(Stdio::null()).output().context("systemctl")?;
+    systemctl_with(&[what, &unit()], what)
+}
+
+fn systemctl_with(args: &[&str], what: &str) -> Result<()> {
+    let done = Command::new("systemctl").args(args).stdin(Stdio::null()).output().context("systemctl")?;
     if !done.status.success() {
         bail!("systemctl {what}: {}", String::from_utf8_lossy(&done.stderr).trim());
     }
@@ -76,7 +82,15 @@ fn systemctl(what: &str) -> Result<()> {
 /// Stops the service and the worker with it, until the next boot. Without a service (a StrCu run by hand) the
 /// caller just returns.
 pub fn stop() -> Result<()> {
+    if root::is_there() {
+        return root::ask(root::Ask::Stop);
+    }
     if installed() { systemctl("stop") } else { Ok(()) }
+}
+
+/// The same for the service itself, which cannot wait for its own end.
+pub fn stop_soon() -> Result<()> {
+    systemctl_with(&["stop", "--no-block", &unit()], "stop")
 }
 
 /// Runs `f` with the service stopped, and starts it again if it was running: for a settings change the
@@ -93,23 +107,50 @@ pub fn while_stopped<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
     done
 }
 
-/// Whose session is on the physical screen, by user number (`token::own_session`). Until the service is there,
-/// StrCu only runs as whoever started it, and that is theirs.
+/// Whose session is on the physical screen, by user number (`token::own_session`): the sign-in screen is a session of
+/// an account of its own. `u32::MAX` while there is none.
 pub fn console_session() -> u32 {
-    super::token::own_session()
+    session::front().map_or(u32::MAX, |f| f.user)
 }
 
-/// The worker's process.
-pub struct Worker;
+/// The worker's first step: it was started by the service, which goes on doing for it what only root can.
+pub fn enter_worker() -> Result<()> {
+    root::connect()
+}
+
+/// How long the panel may take to end by itself before it is stopped.
+const GOODBYE: Duration = Duration::from_secs(4);
+
+/// The worker's process, under StrCu's own account.
+pub struct Worker(Mutex<Child>);
 
 impl Worker {
-    pub fn start(_session: u32) -> Result<Worker> {
-        super::not_yet()
+    /// Starts the worker for whoever is at the screen (`console_session`).
+    pub fn start(session: u32) -> Result<Worker> {
+        // Run by hand, for trying it out, it can only start the parts as the same person
+        let own = || token::Account::by_uid(token::own_session()).filter(|_| !token::elevated());
+        let who = token::of_strcu().or_else(own).context("StrCu's own account is missing on this computer")?;
+        // What it prints goes to the service's journal
+        let (child, line) = root::start_as(&who, "worker", Stdio::inherit())?;
+        std::thread::Builder::new().name("worker-asks".into()).spawn(move || root::serve(line, session))?;
+        Ok(Worker(Mutex::new(child)))
     }
 
     pub fn has_stopped(&self) -> bool {
-        true
+        !matches!(self.0.lock().unwrap().try_wait(), Ok(None))
     }
 
-    pub fn stop(self) {}
+    /// Asked first: it has the tunnel to close.
+    pub fn stop(self) {
+        let mut child = self.0.into_inner().unwrap_or_else(|e| e.into_inner());
+        let until = Instant::now() + GOODBYE;
+        let asked = Pid::from_child(&child);
+        if matches!(child.try_wait(), Ok(None)) && kill_process(asked, Signal::INT).is_ok() {
+            while Instant::now() < until && matches!(child.try_wait(), Ok(None)) {
+                std::thread::sleep(Duration::from_millis(30));
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }

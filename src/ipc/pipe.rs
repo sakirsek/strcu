@@ -10,7 +10,7 @@ use crate::frame;
 use crate::i18n::Msg;
 use crate::log::ActionLog;
 use crate::sys::pipe::{Listener, Stream};
-use crate::sys::token::{TRUSTED, own_sid};
+use crate::sys::token::{own_sid, trusted};
 
 use super::{Answer, Ask, Reply, Request, VERSION, path};
 
@@ -163,7 +163,7 @@ impl Link {
 /// Whose pipe we talk to: the computer's own accounts, or `me` when StrCu may run as us. A person's program
 /// cannot give what it makes to the first, so their pipe was made with the rights StrCu runs with.
 fn ours(owner: &str, me: Option<&str>) -> bool {
-    TRUSTED.contains(&owner) || me == Some(owner)
+    trusted().iter().any(|t| t == owner) || me == Some(owner)
 }
 
 #[cfg(test)]
@@ -188,8 +188,8 @@ mod tests {
     fn only_a_pipe_of_the_computers_or_our_own_is_talked_to() {
         let me = own_sid().expect("this process has an account");
         for mine in [None, Some(me.as_str())] {
-            for computer in TRUSTED {
-                assert!(ours(computer, mine), "the computer itself: {computer}");
+            for computer in trusted() {
+                assert!(ours(&computer, mine), "the computer itself: {computer}");
             }
             // Another account on this computer could claim the name first; its pipe is not talked to
             assert!(!ours("S-1-5-21-1111111111-2222222222-3333333333-1001", mine));

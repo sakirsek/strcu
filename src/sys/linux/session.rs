@@ -16,9 +16,18 @@ const SESSION_KIND: &str = "org.freedesktop.login1.Session";
 
 #[derive(Clone, Debug)]
 pub struct Front {
+    /// Whose it is, by user number
+    pub user: u32,
     /// "user", or "greeter" for the sign-in screen
     pub class: String,
     pub locked: bool,
+}
+
+impl Front {
+    /// Somebody's own session, rather than the sign-in screen.
+    pub fn is_users(&self) -> bool {
+        self.class != "greeter"
+    }
 }
 
 /// What is in front as of the last change; None while nobody is watching for one.
@@ -91,11 +100,18 @@ fn watch(conn: Connection, changes: MessageIterator) {
     *now() = None;
 }
 
+/// What is in front right now, asked anew.
+pub fn look() -> Result<Front> {
+    read(&system()?)
+}
+
 fn read(conn: &Connection) -> Result<Front> {
     let session = in_front(conn)?;
     let all = conn.call_method(Some(LOGIND), session.as_str(), Some("org.freedesktop.DBus.Properties"), "GetAll", &SESSION_KIND)?;
     let mut s: HashMap<String, OwnedValue> = all.body().deserialize()?;
+    let (user, _): (u32, OwnedObjectPath) = s.remove("User").context("a session without a user")?.try_into()?;
     Ok(Front {
+        user,
         class: s.remove("Class").context("a session without a class")?.try_into()?,
         locked: s.remove("LockedHint").context("a session without a lock")?.try_into()?,
     })
@@ -117,6 +133,7 @@ mod tests {
             String::from_utf8_lossy(&out.unwrap().stdout).trim().to_string()
         };
         let f = front().expect("logind answers");
+        assert_eq!((f.user.to_string(), f.is_users()), (show("User"), show("Class") != "greeter"));
         assert_eq!((f.class, f.locked), (show("Class"), show("LockedHint") == "yes"));
     }
 }

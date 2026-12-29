@@ -19,7 +19,7 @@ use anyhow::{Context, Result};
 
 use crate::sys::acl::{CLOSED, READABLE, owner_of, set_rule, tree};
 use crate::sys::folders;
-use crate::sys::token::{COMPUTER, TRUSTED};
+use crate::sys::token::{computer, trusted};
 
 /// The files 1.x kept, settings first, so a half-finished copy still lets people sign in. `cloudflared` and
 /// `macro-shots` are folders.
@@ -52,15 +52,15 @@ struct Closing<'a> {
     trusted: &'a [&'a str],
 }
 
-/// What owns the folder already may be `TRUSTED` only: an owner can open what they own whenever they like.
-const AS_COMPUTER: Closing = Closing { owner: COMPUTER, rule: CLOSED, trusted: TRUSTED };
-
 static PREPARED: OnceLock<Prepared> = OnceLock::new();
 
 /// Gets the folder ready (the service only): one somebody else owns is moved aside, it is closed before
 /// anything goes in, and what 1.x left is copied over.
 pub fn prepare() -> Result<&'static Prepared> {
-    let how = crate::ipc::as_system().then_some(AS_COMPUTER);
+    // What owns the folder already may be one of these only: an owner can open what they own whenever they like
+    let (owner, trusted) = (computer(), trusted());
+    let trusted: Vec<&str> = trusted.iter().map(String::as_str).collect();
+    let how = crate::ipc::as_system().then_some(Closing { owner: &owner, rule: CLOSED, trusted: &trusted });
     let done = prepare_in(&data_dir(), crate::brand::old_data_dir().as_deref(), how)?;
     Ok(PREPARED.get_or_init(|| done))
 }
@@ -379,9 +379,8 @@ mod closed {
     #[test]
     fn what_the_computer_itself_hands_the_folder_to() {
         // The tests above stand in their own name for the computer's, so the real one is pinned here
-        assert_eq!(AS_COMPUTER.owner, SYSTEM);
-        assert_eq!(AS_COMPUTER.rule, CLOSED);
-        assert_eq!(AS_COMPUTER.trusted, [SYSTEM, ADMINS]);
+        assert_eq!(computer(), SYSTEM);
+        assert_eq!(trusted(), [SYSTEM, ADMINS]);
         // Nobody but those two is in the rule, and it keeps the parent folder's own out
         assert!(CLOSED.starts_with("D:P"));
         assert_eq!(CLOSED.matches('(').count(), 2, "{CLOSED}");
@@ -493,6 +492,8 @@ mod closed {
         std::fs::write(&outside, "theirs").unwrap();
         set_rule(&outside, "0640").unwrap();
         std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        // A second name for a file is no different from the first, so it cannot be told from one of ours but by the count
+        std::fs::hard_link(&outside, dir.join("second name")).unwrap();
         tree(&dir, own_sid().as_deref(), CLOSED).unwrap();
         assert_eq!(rule_of(&outside).unwrap(), "0640");
         std::fs::remove_dir_all(&dir).unwrap();

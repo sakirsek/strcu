@@ -18,10 +18,15 @@ pub const SYSTEM: &str = "S-1-5-18";
 pub const ADMINS: &str = "S-1-5-32-544";
 
 /// The account the settings folder is given to.
-pub const COMPUTER: &str = SYSTEM;
+pub fn computer() -> String {
+    SYSTEM.into()
+}
+
 /// The accounts whose files and pipes may be StrCu's own. A person's program cannot give what it makes to
 /// either, so what belongs to them was made with the rights StrCu runs with.
-pub const TRUSTED: &[&str] = &[SYSTEM, ADMINS];
+pub fn trusted() -> Vec<String> {
+    vec![SYSTEM.into(), ADMINS.into()]
+}
 
 /// Running as the computer (the service and its worker) rather than as the person who started StrCu.
 pub fn as_computer() -> bool {

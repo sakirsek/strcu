@@ -5,16 +5,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use zbus::blocking::{Connection, connection, fdo::DBusProxy};
 
-use super::kwin;
+use super::{eyes, kwin};
 use crate::sys::Rect;
 
 /// The number it goes by among the windows, which count from 1.
 pub const NUMBER: isize = -1;
 
-#[derive(Clone)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Panel {
     pub pid: u32,
     told: Told,
@@ -42,7 +42,7 @@ impl Panel {
 }
 
 /// What the script below prints for each panel.
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Told {
     /// It has the list of open windows, as a taskbar does
     tasks: bool,
@@ -58,7 +58,7 @@ struct Told {
     screen: Place,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct Place {
     x: f64,
     y: f64,
@@ -97,7 +97,8 @@ impl Told {
     }
 }
 
-fn ask() -> Result<Panel> {
+/// Asks the desktop, in the session it is in.
+pub fn ask() -> Result<Panel> {
     static CONN: Mutex<Option<Connection>> = Mutex::new(None);
     let mut conn = CONN.lock().unwrap_or_else(|e| e.into_inner());
     if conn.as_ref().is_none_or(|c| c.is_closed()) {
@@ -119,7 +120,7 @@ pub fn find() -> Result<Panel> {
     static LAST: Mutex<Option<(Instant, Option<Panel>)>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if last.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(5)) {
-        *last = Some((Instant::now(), ask().ok()));
+        *last = Some((Instant::now(), eyes::ask_panel().ok()));
     }
     last.as_ref().and_then(|(_, p)| p.clone()).context("the desktop has no panel")
 }

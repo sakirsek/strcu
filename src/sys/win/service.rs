@@ -98,6 +98,11 @@ impl Control {
     }
 }
 
+/// The worker's first step. Nothing to do: it has the computer's rights itself.
+pub fn enter_worker() -> Result<()> {
+    Ok(())
+}
+
 /// Stops the service and the worker with it, until the next boot. The worker may, as SYSTEM; the panel
 /// password stands in front of it (ipc.rs). Without a service (a worker run by hand) the caller just returns.
 pub fn stop() -> Result<()> {

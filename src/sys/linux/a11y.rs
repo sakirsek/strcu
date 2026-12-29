@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use futures_util::{StreamExt, future::join_all, join, stream};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use zbus::zvariant::{DynamicType, OwnedObjectPath, OwnedValue, Type};
 use zbus::{Connection, block_on, connection};
 
 use super::kwin::{self, ACTIVE, Screens, Window};
+use super::panel::Panel;
 use super::switch;
 use crate::sys::Rect;
 
@@ -61,13 +63,17 @@ const PLACE: &str = "org.a11y.atspi.Component";
 const IN_WINDOW: u32 = 1;
 
 /// One thing in a window.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Node {
+    /// Only good on the bus it came from
+    #[serde(skip)]
     address: Address,
     pub role: u32,
     pub name: String,
     pub state: u64,
-    /// Where the program says it is; `Tree::real` turns it into the screen's pixels
+    /// Where it is, in the screen's pixels
+    pub rect: Rect,
+    /// Where the program says it is
     raw: Rect,
     children: i32,
     pub parent: Option<usize>,
@@ -92,28 +98,51 @@ pub struct Item {
     pub state: u64,
 }
 
-/// A window's things, each after the one it is in, in the order they are there.
-pub struct Tree {
-    pub nodes: Vec<Node>,
-    fit: Fit,
+/// What to look at.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Asked {
+    pub place: Place,
+    pub into: Into,
 }
 
-impl Tree {
-    /// The part of the window a thing is in: the outermost thing around it, or itself.
-    pub fn part_of<'a>(&'a self, mut n: &'a Node) -> &'a Node {
-        while let Some(p) = n.parent.map(|p| &self.nodes[p]).filter(|p| p.deep > 0) {
-            n = p;
-        }
-        n
-    }
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Place {
+    /// A window as KWin has it: its program, its title, whether it is in front, and the part the program draws
+    Window { pid: u32, title: String, front: bool, client: Rect },
+    /// KDE's panel
+    Panel(Panel),
+    /// The desktop, which belongs to the same program as the panel; one on each of these screens
+    Desktop { pid: u32, screens: Vec<Rect> },
+}
 
-    pub fn real(&self, n: &Node) -> Rect {
-        self.fit.real(n.raw, n.in_page)
+/// How far to look.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub enum Into {
+    Everything,
+    /// Only what is at this point of the screen
+    Point(i32, i32),
+    /// Everything but the insides of lists
+    ButLists,
+}
+
+impl Asked {
+    pub fn window(w: &Window, into: Into) -> Asked {
+        let (pid, title, front) = (w.pid, w.title.clone(), w.state & ACTIVE != 0);
+        Asked { place: Place::Window { pid, title, front, client: w.client() }, into }
     }
+}
+
+/// The part of the window a thing is in: the outermost thing around it, or itself. The things are in the order `look`
+/// gives them, each after the one it is in.
+pub fn part_of<'a>(nodes: &'a [Node], mut n: &'a Node) -> &'a Node {
+    while let Some(p) = n.parent.map(|p| &nodes[p]).filter(|p| p.deep > 0) {
+        n = p;
+    }
+    n
 }
 
 /// How a program's numbers become the screen's.
-pub struct Fit {
+struct Fit {
     screens: Screens,
     /// Where the window's content starts, and its size, as KWin counts
     client: Rect,
@@ -141,7 +170,7 @@ impl Fit {
     }
 
     /// Whether a thing covers this point of the screen, or does not say where it is.
-    pub fn may_be_at(&self, n: &Node, (x, y): (i32, i32)) -> bool {
+    fn may_be_at(&self, n: &Node, x: i32, y: i32) -> bool {
         n.raw.w <= 0 || self.real(n.raw, n.in_page).contains(x, y)
     }
 
@@ -160,13 +189,27 @@ pub struct Bus {
     pids: Mutex<HashMap<String, u32>>,
 }
 
-/// Just told that somebody asks, a program takes a moment to start answering: whether to ask it again, and until then.
-async fn soon() -> bool {
-    let fresh = switch::is_fresh();
-    if fresh {
-        async_io::Timer::after(Duration::from_millis(200)).await;
+/// Which of a program's windows is meant, and where it is in KWin's pixels.
+fn the_one(place: &Place, mut all: Vec<Node>) -> Option<(Rect, Node)> {
+    let shell = |all: Vec<Node>, place: &dyn Fn(&Node) -> Option<Rect>| {
+        let shown = all.into_iter().filter(|n| n.role == role::FRAME && n.has(state::SHOWING));
+        shown.filter_map(|n| Some((place(&n)?, n))).next()
+    };
+    match place {
+        Place::Window { title, front, client, .. } => {
+            let off = |n: &Node| (n.raw.w - client.w).abs() + (n.raw.h - client.h).abs();
+            all.retain(|n| n.name == *title || (n.has(state::SHOWING) && off(n) < 200));
+            // Two windows may have the same title and the same size; only one is in front
+            let far = |n: &Node| (n.name != *title, !n.has(state::SHOWING), n.has(state::ACTIVE) != *front, off(n));
+            all.into_iter().min_by_key(far).map(|n| (*client, n))
+        }
+        Place::Panel(p) => shell(all, &|n| p.place_of(n.raw.w, n.raw.h)),
+        Place::Desktop { screens, .. } => shell(all, &|n| {
+            let same = screens.iter().filter(|r| (r.w, r.h) == (n.raw.w, n.raw.h));
+            // Of two screens of one size the name says which it is
+            same.max_by_key(|r| n.name.contains(&format!("QRect({},{} ", r.x, r.y))).copied()
+        }),
     }
-    fresh
 }
 
 impl Bus {
@@ -204,7 +247,7 @@ impl Bus {
     }
 
     /// One thing; None if it is gone or does not answer.
-    async fn look(&self, at: Address, parent: Option<usize>, deep: u32, in_page: bool) -> Option<Node> {
+    async fn thing(&self, at: Address, parent: Option<usize>, deep: u32, in_page: bool) -> Option<Node> {
         let (role, name, state, raw, children) = join!(
             self.ask::<u32, _>(&at, THING, "GetRole", &()),
             self.property::<String>(&at, "Name"),
@@ -216,7 +259,7 @@ impl Bus {
         let (x, y, w, h) = raw.unwrap_or_default();
         let raw = Rect { x, y, w, h };
         let (role, name, state, children) = (role.ok()?, name.unwrap_or_default(), state?, children.unwrap_or(0));
-        Some(Node { address: at, role, name, state, raw, children, parent, deep, in_page })
+        Some(Node { address: at, role, name, state, rect: raw, raw, children, parent, deep, in_page })
     }
 
     async fn children(&self, at: &Address) -> Vec<Address> {
@@ -242,7 +285,7 @@ impl Bus {
         let mut out = Vec::new();
         for program in mine {
             let windows = self.children(&program).await;
-            out.extend(join_all(windows.into_iter().map(|w| self.look(w, None, 0, false))).await.into_iter().flatten());
+            out.extend(join_all(windows.into_iter().map(|w| self.thing(w, None, 0, false))).await.into_iter().flatten());
         }
         out
     }
@@ -252,8 +295,13 @@ impl Bus {
         Some(parts.iter().rev().fold(0, |all, &part| all << 32 | part as u64))
     }
 
-    /// What is on screen in the window `root`, down to the things that `into` says no to.
-    async fn walk(&self, root: Node, fit: Fit, into: impl Fn(&Node, &Fit) -> bool) -> Tree {
+    /// What is on screen in the window `root`, as far as `into` goes.
+    async fn walk(&self, root: Node, fit: Fit, into: Into) -> Vec<Node> {
+        let goes = |n: &Node| match into {
+            Into::Everything => true,
+            Into::Point(x, y) => fit.may_be_at(n, x, y),
+            Into::ButLists => n.role != role::LIST,
+        };
         let until = Instant::now() + LOOK;
         let (mut nodes, mut level) = (vec![root], vec![0]);
         while !level.is_empty() && nodes.len() < MOST && Instant::now() < until {
@@ -261,7 +309,7 @@ impl Bus {
                 let n: &Node = &nodes[i];
                 // What is not shown has nothing shown in it; a list of a million rows would take a million questions
                 let shown = n.has(state::SHOWING) || n.deep == 0;
-                shown && (1..=LONGEST).contains(&n.children) && into(n, &fit)
+                shown && (1..=LONGEST).contains(&n.children) && goes(n)
             });
             let asked: Vec<_> = open.map(|&i| (i, nodes[i].address.clone())).collect();
             let lists: Vec<_> = stream::iter(asked).map(|(i, a)| async move { (i, self.children(&a).await) }).buffered(AT_ONCE).collect().await;
@@ -270,7 +318,7 @@ impl Bus {
             let looks = new.into_iter().map(|(i, a)| {
                 let (deep, in_page) = (nodes[i].deep + 1, nodes[i].in_page);
                 async move {
-                    let mut n = self.look(a, Some(i), deep, in_page).await?;
+                    let mut n = self.thing(a, Some(i), deep, in_page).await?;
                     // A page wider than its window is counted in other pixels than the window
                     n.in_page |= n.role == role::DOCUMENT_WEB && n.raw.w as f64 > whole as f64 * 1.02;
                     Some(n)
@@ -281,44 +329,36 @@ impl Bus {
             nodes.extend(found.into_iter().flatten());
             level = (first..nodes.len()).collect();
         }
-        Tree { nodes: in_order(nodes), fit }
+        for n in &mut nodes {
+            n.rect = fit.real(n.raw, n.in_page);
+        }
+        in_order(nodes)
     }
 
-    /// The things in a window of KWin's (see `walk`); None if its program says nothing of it.
-    pub fn window(&self, w: &Window, into: impl Fn(&Node, &Fit) -> bool) -> Result<Option<Tree>> {
+    /// The things in a window, in the panel or on the desktop, each after the one it is in; None if the program says
+    /// nothing of it.
+    pub fn look(&self, what: &Asked) -> Result<Option<Vec<Node>>> {
         switch::on()?;
         block_on(async {
-            let mut all = self.windows_of(w.pid).await;
-            while all.is_empty() && soon().await {
-                all = self.windows_of(w.pid).await;
-            }
-            let client = w.client();
-            let off = |n: &Node| (n.raw.w - client.w).abs() + (n.raw.h - client.h).abs();
-            all.retain(|n| n.name == w.title || (n.has(state::SHOWING) && off(n) < 200));
-            // Two windows may have the same title and the same size; only one is in front
-            let front = w.state & ACTIVE != 0;
-            let far = |n: &Node| (n.name != w.title, !n.has(state::SHOWING), n.has(state::ACTIVE) != front, off(n));
-            let Some(root) = all.into_iter().min_by_key(far) else { return Ok(None) };
-            let fit = Fit::new(kwin::get()?.screens(), client, root.raw);
-            Ok(Some(self.walk(root, fit, into).await))
-        })
-    }
-
-    /// The things in KDE's panel, or on its desktop: a window of the program `pid` whose place, by its name and its
-    /// size, `place` knows (in KWin's pixels).
-    pub fn shell(&self, pid: u32, place: impl Fn(&str, i32, i32) -> Option<Rect>, into: impl Fn(&Node, &Fit) -> bool) -> Result<Tree> {
-        switch::on()?;
-        block_on(async {
+            let pid = match &what.place {
+                Place::Window { pid, .. } | Place::Desktop { pid, .. } => *pid,
+                Place::Panel(p) => p.pid,
+            };
             let (place, root) = loop {
-                let all = self.windows_of(pid).await.into_iter();
-                let shown = all.filter(|n| n.role == role::FRAME && n.has(state::SHOWING));
-                if let Some(known) = shown.filter_map(|n| Some((place(&n.name, n.raw.w, n.raw.h)?, n))).next() {
-                    break known;
+                let all = self.windows_of(pid).await;
+                let said = !all.is_empty();
+                if let Some(found) = the_one(&what.place, all) {
+                    break found;
                 }
-                anyhow::ensure!(soon().await, "KDE says nothing of its panel");
+                // Just told that somebody asks, a program takes a moment to start answering, and KDE to show its panel
+                let is_window = matches!(what.place, Place::Window { .. });
+                if (is_window && said) || !switch::is_fresh() {
+                    return Ok(None);
+                }
+                async_io::Timer::after(Duration::from_millis(200)).await;
             };
             let fit = Fit::new(kwin::get()?.screens(), place, root.raw);
-            Ok(self.walk(root, fit, into).await)
+            Ok(Some(self.walk(root, fit, what.into).await))
         })
     }
 
@@ -378,6 +418,7 @@ mod tests {
             role: 0,
             name: name.into(),
             state: 0,
+            rect: Rect { x: 0, y: 0, w: 0, h: 0 },
             raw: Rect { x: 0, y: 0, w: 0, h: 0 },
             children: 0,
             parent,

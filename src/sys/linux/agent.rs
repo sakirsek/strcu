@@ -2,41 +2,52 @@
 //! come over it as well.
 
 use std::fs::File;
-use std::io::{self, IoSlice, IoSliceMut, Write};
-use std::mem::MaybeUninit;
-use std::os::fd::{AsFd, FromRawFd, IntoRawFd};
-use std::process::Child;
-use std::sync::{Arc, Mutex};
+use std::io::{self, Write};
+use std::os::fd::{FromRawFd, IntoRawFd, OwnedFd};
+use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::Result;
 use rustix::io::fcntl_dupfd_cloexec;
-use rustix::net::{
-    RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, SendAncillaryBuffer, SendAncillaryMessage, SendFlags, recvmsg,
-    sendmsg,
-};
 
-use crate::i18n::Msg;
+use super::fds;
+use super::root::{self, Part};
 
-/// A process we may stop and ask whether it still runs.
-pub struct Process(Arc<Mutex<Held>>);
+/// The agent's process, which we may stop and ask whether it still runs.
+pub struct Process(Arc<Held>);
 
-struct Held(Child);
+/// Started by the service for us, or by ourselves (a program standing in for the agent, in the tests).
+enum Held {
+    Part(Part),
+    #[cfg(test)]
+    Child(std::sync::Mutex<std::process::Child>),
+}
 
+#[cfg(test)]
 impl Drop for Held {
     fn drop(&mut self) {
-        // Nobody can talk to it any more, and one that ended is kept by the system until it is waited for
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        // One that ended is kept by the system until it is waited for
+        if let Held::Child(c) = self {
+            let _ = c.get_mut().unwrap().kill();
+            let _ = c.get_mut().unwrap().wait();
+        }
     }
 }
 
 impl Process {
     pub fn has_stopped(&self) -> bool {
-        !matches!(self.0.lock().unwrap().0.try_wait(), Ok(None))
+        match &*self.0 {
+            Held::Part(p) => p.has_stopped(),
+            #[cfg(test)]
+            Held::Child(c) => !matches!(c.lock().unwrap().try_wait(), Ok(None)),
+        }
     }
 
     pub fn terminate(&self) {
-        let _ = self.0.lock().unwrap().0.kill();
+        match &*self.0 {
+            Held::Part(p) => p.end(),
+            #[cfg(test)]
+            Held::Child(c) => drop(c.lock().unwrap().kill()),
+        }
     }
 
     /// Another hold on the same process.
@@ -45,24 +56,17 @@ impl Process {
     }
 }
 
-/// Starts `strcu agent` as the user of `session`. Only the service can, which is not written for Linux yet;
-/// until then StrCu runs as the person who started it and does the agent's work itself.
+/// Starts `strcu agent` as the user of the session in front. Only the service can; without it StrCu runs as the person
+/// who started it and does the agent's work itself.
 pub fn start(_session: u32) -> Result<(Process, File, File)> {
-    bail!(Msg::new("err.no_user"))
+    let part = Part::start(root::Ask::Agent)?;
+    let ours = File::from(OwnedFd::from(part.socket.try_clone()?));
+    Ok((Process(Arc::new(Held::Part(part))), ours.try_clone()?, ours))
 }
 
 /// A file from the agent's process: it comes right behind the answer that named it.
 pub fn bring(_agent: &Process, answers: &File, _theirs: isize) -> Result<isize> {
-    let mut mark = [0u8; 1];
-    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-    let mut with = RecvAncillaryBuffer::new(&mut space);
-    recvmsg(answers, &mut [IoSliceMut::new(&mut mark)], &mut with, RecvFlags::CMSG_CLOEXEC)
-        .context("taking over the file the agent opened")?;
-    let file = with.drain().find_map(|m| match m {
-        RecvAncillaryMessage::ScmRights(mut files) => files.next(),
-        _ => None,
-    });
-    Ok(raw_of(File::from(file.context("the agent sent no file")?)))
+    Ok(raw_of(File::from(fds::take(answers)?)))
 }
 
 /// An open file as the number an answer carries it by.
@@ -92,19 +96,14 @@ impl Write for Answers {
 impl Answers {
     /// Sends the file the last answer named after it, and closes it here.
     pub fn hand_over(&mut self, file: isize) -> Result<()> {
-        let file = file_of(file);
-        let files = [file.as_fd()];
-        let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
-        let mut with = SendAncillaryBuffer::new(&mut space);
-        with.push(SendAncillaryMessage::ScmRights(&files));
-        sendmsg(&self.0, &[IoSlice::new(&[0])], &mut with, SendFlags::empty()).context("handing the file over")?;
-        Ok(())
+        fds::send(&self.0, file_of(file))
     }
 }
 
 /// The agent's own ends: jobs in, answers out. They are moved off its standard input and output, so nothing it
 /// starts holds them open after it is gone, and nothing it prints ends up among the answers.
 pub fn channel() -> Result<(File, Answers)> {
+    super::eyes::enter_session()?;
     let jobs = fcntl_dupfd_cloexec(rustix::stdio::stdin(), 3)?;
     let answers = fcntl_dupfd_cloexec(rustix::stdio::stdout(), 3)?;
     let nowhere = File::options().read(true).write(true).open("/dev/null")?;
@@ -116,11 +115,9 @@ pub fn channel() -> Result<(File, Answers)> {
 /// A program with a socket for its standard input and output, standing in for the agent.
 #[cfg(test)]
 pub fn of(mut cmd: std::process::Command) -> Option<(Process, File, File)> {
-    use std::os::fd::OwnedFd;
-
     let (ours, theirs) = std::os::unix::net::UnixStream::pair().ok()?;
     let theirs = OwnedFd::from(theirs);
     let child = cmd.stdin(theirs.try_clone().ok()?).stdout(theirs).stderr(std::process::Stdio::null()).spawn().ok()?;
     let ours = File::from(OwnedFd::from(ours));
-    Some((Process(Arc::new(Mutex::new(Held(child)))), ours.try_clone().ok()?, ours))
+    Some((Process(Arc::new(Held::Child(child.into()))), ours.try_clone().ok()?, ours))
 }

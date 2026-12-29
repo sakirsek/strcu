@@ -2,8 +2,8 @@
 
 use anyhow::Result;
 
-use super::a11y::{Bus, Fit, Node, Tree, role, state};
-use super::{panel, switch, window};
+use super::a11y::{Asked, Into, Node, Place, role, state};
+use super::{eyes, panel, window};
 use crate::sys::Rect;
 use crate::sys::uia::{Element, clean_name};
 
@@ -48,7 +48,7 @@ fn kind_name(n: &Node) -> &'static str {
 
 /// StrCu is about to end: programs need not say what is in their windows any more.
 pub fn rest() {
-    switch::off();
+    eyes::rest();
 }
 
 fn name_of(n: &Node) -> String {
@@ -56,37 +56,24 @@ fn name_of(n: &Node) -> String {
     if n.role == role::CANVAS && n.is_empty() { String::new() } else { clean_name(&n.name) }
 }
 
-pub struct Scanner {
-    bus: std::cell::RefCell<Bus>,
-}
+pub struct Scanner;
 
 impl Scanner {
     pub fn new() -> Result<Self> {
-        Ok(Scanner { bus: Bus::open()?.into() })
+        Ok(Scanner)
     }
 
-    /// The window's things, the panel's, or for 0 the desktop's; with `at` only what is at this point. None if its
-    /// program says nothing.
-    fn tree(&self, h: isize, at: Option<(i32, i32)>) -> Result<Option<Tree>> {
-        if self.bus.borrow().is_over() {
-            self.bus.replace(Bus::open()?);
-        }
-        let bus = self.bus.borrow();
-        let into = |n: &Node, fit: &Fit| at.is_none_or(|p| fit.may_be_at(n, p));
-        if h == panel::NUMBER {
-            let p = panel::find()?;
-            return bus.shell(p.pid, |_, w, h| p.place_of(w, h), into).map(Some);
-        }
-        if h == 0 {
-            let desktops = super::kwin::get()?.screens().each();
-            let desktop = |name: &str, w: i32, h: i32| {
-                let same = desktops.iter().filter(|r| (r.w, r.h) == (w, h));
-                // Of two screens of one size the name says which it is
-                same.max_by_key(|r| name.contains(&format!("QRect({},{} ", r.x, r.y))).copied()
-            };
-            return bus.shell(panel::find()?.pid, desktop, into).map(Some);
-        }
-        bus.window(&window::of(h)?, into)
+    /// The window's things, the panel's, or for 0 the desktop's; none if its program says nothing.
+    fn things(&self, h: isize, into: Into) -> Result<Vec<Node>> {
+        let what = match h {
+            panel::NUMBER => Asked { place: Place::Panel(panel::find()?), into },
+            0 => {
+                let screens = super::kwin::get()?.screens().each();
+                Asked { place: Place::Desktop { pid: panel::find()?.pid, screens }, into }
+            }
+            _ => Asked::window(&window::of(h)?, into),
+        };
+        Ok(eyes::look(what)?.unwrap_or_default())
     }
 
     /// The foreground window + the panel. With `all`, every visible app window.
@@ -104,10 +91,10 @@ impl Scanner {
         let mut out: Vec<Element> = Vec::new();
         for (h, title) in roots {
             // One that does not say anything of itself does not take the others with it
-            let Ok(Some(tree)) = self.tree(h, None) else { continue };
-            for n in tree.nodes.iter().filter(|n| n.has(state::SHOWING)) {
+            let Ok(things) = self.things(h, Into::Everything) else { continue };
+            for n in things.iter().filter(|n| n.has(state::SHOWING)) {
                 let (Some(kind), name) = (kind_of(n), name_of(n)) else { continue };
-                let rect = tree.real(n);
+                let rect = n.rect;
                 let (cx, cy) = rect.center();
                 if name.is_empty() || rect.w < 4 || rect.h < 4 || !screen.contains(cx, cy) || window::root_at(cx, cy) != h {
                     continue;
@@ -125,17 +112,17 @@ impl Scanner {
     /// Element at a point: itself or its nearest named ancestor. Tells the panel what is under the crosshair.
     pub fn element_at(&self, x: i32, y: i32) -> Result<Option<Element>> {
         let h = window::root_at(x, y);
-        let Some(tree) = self.tree(h, Some((x, y)))? else { return Ok(None) };
-        let here = |n: &Node| n.has(state::SHOWING) && tree.real(n).contains(x, y);
+        let things = self.things(h, Into::Point(x, y))?;
+        let here = |n: &Node| n.has(state::SHOWING) && n.rect.contains(x, y);
         // The smallest: some lay an empty pane as big as the window over everything. Of two of one size the inner one,
         // then the later one, which is drawn on top
         let order = |&i: &usize| {
-            let (n, r) = (&tree.nodes[i], tree.real(&tree.nodes[i]));
-            (std::cmp::Reverse(r.w as i64 * r.h as i64), n.deep, i)
+            let n = &things[i];
+            (std::cmp::Reverse(n.rect.w as i64 * n.rect.h as i64), n.deep, i)
         };
-        let mut cur = (0..tree.nodes.len()).filter(|&i| here(&tree.nodes[i])).max_by_key(order);
+        let mut cur = (0..things.len()).filter(|&i| here(&things[i])).max_by_key(order);
         for _ in 0..4 {
-            let Some(n) = cur.map(|i| &tree.nodes[i]) else { break };
+            let Some(n) = cur.map(|i| &things[i]) else { break };
             // Nobody means the desktop itself, whose name is one for programmers
             let name = if h == 0 && n.parent.is_none() { String::new() } else { name_of(n) };
             if !name.is_empty() {
@@ -144,7 +131,7 @@ impl Scanner {
                     0 => "desktop".into(),
                     _ => window::info(h).title,
                 };
-                return Ok(Some(Element { id: 0, name, kind: kind_name(n), rect: tree.real(n), source }));
+                return Ok(Some(Element { id: 0, name, kind: kind_name(n), rect: n.rect, source }));
             }
             cur = n.parent;
         }
@@ -154,8 +141,8 @@ impl Scanner {
     /// Elements of a window with this name, as `element_at` names them (any kind, not off screen), with
     /// their kind. Whether another window covers them is not checked.
     pub fn find_named(&self, h: isize, name: &str) -> Result<Vec<(&'static str, Rect)>> {
-        let Some(tree) = self.tree(h, None)? else { return Ok(Vec::new()) };
-        let named = tree.nodes.iter().filter(|n| n.has(state::SHOWING) && name_of(n) == name);
-        Ok(named.map(|n| (kind_name(n), tree.real(n))).filter(|(_, r)| r.w > 0 && r.h > 0).collect())
+        let things = self.things(h, Into::Everything)?;
+        let named = things.iter().filter(|n| n.has(state::SHOWING) && name_of(n) == name);
+        Ok(named.map(|n| (kind_name(n), n.rect)).filter(|(_, r)| r.w > 0 && r.h > 0).collect())
     }
 }

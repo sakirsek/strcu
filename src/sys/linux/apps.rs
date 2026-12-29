@@ -10,6 +10,7 @@ use std::{env, fs, thread};
 
 use anyhow::{Result, bail};
 
+use super::eyes;
 use crate::i18n::Msg;
 use crate::sys::apps::App;
 
@@ -148,6 +149,17 @@ pub(super) fn name_of(app_id: &str) -> Option<String> {
     Entry::read(&file).in_one_of("Name", &my_languages()).map(String::from)
 }
 
+/// A program of the desktop's. Where the service started us it is started by the user's own service manager instead:
+/// what belongs to StrCu's service is closed when that stops.
+fn desktop(program: &str) -> Command {
+    if !eyes::is_guest() {
+        return Command::new(program);
+    }
+    let mut cmd = Command::new("systemd-run");
+    cmd.args(["--user", "--quiet", "--collect", "--wait", "--property=KillMode=process", "--", program]);
+    cmd
+}
+
 /// Runs one of the desktop's own helpers, which hand the app over to the desktop and end: nothing of ours goes with
 /// it, and it stays open when StrCu stops.
 fn ask_desktop(cmd: &mut Command) -> Result<()> {
@@ -168,8 +180,8 @@ fn ask_desktop(cmd: &mut Command) -> Result<()> {
 pub fn start(app: &App) -> Result<()> {
     let name = app.id.strip_suffix(".desktop").unwrap_or(&app.id);
     let started = match is_installed("kstart") {
-        true => ask_desktop(Command::new("kstart").args(["--application", name])),
-        false => ask_desktop(Command::new("gtk-launch").arg(&app.id)),
+        true => ask_desktop(desktop("kstart").args(["--application", name])),
+        false => ask_desktop(desktop("gtk-launch").arg(&app.id)),
     };
     started.map_err(|e| e.context(Msg::new("err.launch_failed")))
 }
@@ -177,7 +189,7 @@ pub fn start(app: &App) -> Result<()> {
 /// Opens a web page in the default browser. Only fixed https addresses from StrCu itself come here.
 pub fn open_url(url: &str) -> Result<()> {
     anyhow::ensure!(url.starts_with("https://"), "not a web address");
-    ask_desktop(Command::new("xdg-open").arg(url)).map_err(|e| e.context(Msg::new("err.launch_failed")))
+    ask_desktop(desktop("xdg-open").arg(url)).map_err(|e| e.context(Msg::new("err.launch_failed")))
 }
 
 /// Opens a file, a folder or a web page the way a double-click would (macros). Programs and scripts are refused, by
@@ -197,7 +209,7 @@ pub fn open(path: &str) -> Result<()> {
             bail!(Msg::new("err.open_program").with("ext", what.file_name().unwrap_or_default().to_string_lossy().into_owned()));
         }
     }
-    ask_desktop(Command::new("xdg-open").arg(&what)).map_err(|e| e.context(failed()))
+    ask_desktop(desktop("xdg-open").arg(&what)).map_err(|e| e.context(failed()))
 }
 
 /// What a macro may open: a web page (http, https), or a file or folder by its full path that is not a

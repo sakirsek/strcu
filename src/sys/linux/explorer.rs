@@ -7,7 +7,7 @@ use std::sync::Mutex;
 
 use anyhow::Result;
 
-use super::a11y::{Bus, role, state};
+use super::a11y::{Asked, Bus, Into, part_of, role, state};
 use super::window;
 
 /// The paths selected in the Dolphin window in front (its open tab); empty when the window in front is another
@@ -22,11 +22,11 @@ pub fn selected() -> Result<Vec<PathBuf>> {
     }
     let bus = bus.as_ref().expect("opened above");
     // Not into the lists: one is asked below for its items' states alone
-    let Some(tree) = bus.window(&front, |n, _| n.role != role::LIST)? else { return Ok(Vec::new()) };
+    let Some(things) = bus.look(&Asked::window(&front, Into::ButLists))? else { return Ok(Vec::new()) };
     let mut picked = Vec::new();
-    for list in tree.nodes.iter().filter(|n| n.role == role::LIST && n.has(state::SHOWING)) {
+    for list in things.iter().filter(|n| n.role == role::LIST && n.has(state::SHOWING)) {
         // Its side panels: the tree of folders in one is a list like the files, with the open folder selected
-        if tree.part_of(list).role == role::PANEL {
+        if part_of(&things, list).role == role::PANEL {
             continue;
         }
         // Any other list has no folder

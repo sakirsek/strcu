@@ -11,7 +11,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use rustix::net::sockopt::socket_peercred;
 
-use super::token::{COMPUTER, own_sid};
+use super::token::{own_sid, trusted};
 
 /// `@<name>`, as such names are usually written.
 pub fn place(name: &str) -> String {
@@ -56,7 +56,7 @@ impl Stream {
     /// Only root, our own account and whoever is at the screen may ask.
     pub fn allowed(&self) -> Result<()> {
         let who = self.owner()?;
-        if who != COMPUTER && Some(&who) != own_sid().as_ref() && who != super::service::console_session().to_string() {
+        if !trusted().contains(&who) && Some(&who) != own_sid().as_ref() && who != super::service::console_session().to_string() {
             bail!("user {who} is not the one at the screen");
         }
         Ok(())
