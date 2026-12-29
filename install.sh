@@ -82,6 +82,8 @@ main() {
 
 # The language StrCu was set to; only root may look
 settings_language() {
+    # The folder is the panel's own: a link or a pipe there is nothing for root to read
+    if [ -L "$settings/config.json" ] || ! [ -f "$settings/config.json" ]; then return; fi
     sed -n 's/^.*"language": *"\([a-z]*\)".*$/\1/p' "$settings/config.json" 2>/dev/null | head -n 1 || true
 }
 
@@ -212,19 +214,30 @@ as_root() {
     if [ "$(id -u)" != 0 ]; then
         # Without a terminal only pkexec can ask: it opens a window of its own
         { : </dev/tty; } 2>/dev/null || ways=pkexec
-        for with in $ways ''; do
-            [ -z "$with" ] || ! command -v "$with" >/dev/null || break
-        done
-        [ -n "$with" ] || fail "Neither sudo nor pkexec is here; run this as root." \
-            "Ne sudo ne pkexec var; bunu root olarak çalıştır."
         say "StrCu runs as a service, so your password is asked for once..." \
             "StrCu bir servis olarak çalışır; bu yüzden parolan bir kez soruluyor..."
+        for with in $ways ''; do
+            [ -n "$with" ] || break
+            command -v "$with" >/dev/null || continue
+            # There may be a sudo that this person is not allowed to use, as on Debian with a password for root
+            [ "$with" != sudo ] || sudo -n true 2>/dev/null || sudo -v || continue
+            break
+        done
+        [ -n "$with" ] || fail "Neither sudo nor pkexec works here; run this as root." \
+            "Burada ne sudo ne pkexec çalışıyor; bunu root olarak çalıştır."
         run=("$with" "${run[@]}")
     fi
     "${run[@]}" </dev/null || exit 1
 }
 
 # ---------- the half that needs root ----------
+
+# One at a time: an update asked for on the phone and this script in a terminal work with the same files
+alone() {
+    exec 9>"/run/$key-install.lock"
+    flock -n 9 || fail "StrCu is being installed already; try again in a moment." \
+        "StrCu zaten kuruluyor; birazdan yeniden dene."
+}
 
 matches() {
     local want have
@@ -241,12 +254,13 @@ fail_mismatch() {
 install_system() {
     [ -n "$from" ] || fail "--from is missing" "--from eksik"
     local update='' version
+    alone
     [ ! -e "$program/strcu" ] || update=1
     make_account
     mkdir -p "$program"
     # What runs is this copy, checked where only root can change it: the folder it came from may be anybody's
     rm -f "$program/strcu.new"
-    trap 'rm -f "$program/strcu.new"; [ -z "$stopped" ] || systemctl start "$key" || true' EXIT
+    trap undo EXIT
     install -m 755 "$from/$asset" "$program/strcu.new"
     matches "$program/strcu.new" "$from/$asset.sha256" || fail_mismatch
     if command -v selinuxenabled >/dev/null && selinuxenabled; then
@@ -256,8 +270,11 @@ install_system() {
     version=$("$program/strcu.new" --version) || fail "The new StrCu does not run here." "Yeni StrCu burada çalışmıyor."
     tell Green "$name ${version#strcu }, SHA-256 verified." "$name ${version#strcu }, SHA-256 doğrulandı."
 
-    # A program that is running cannot be written over, but it can be replaced. Anything that fails between the two starts
-    # the StrCu that was there again
+    # On the disk before it takes the other's place, in case the power goes
+    sync "$program/strcu.new"
+    [ -z "$update" ] || ln -f "$program/strcu" "$program/strcu.old"
+    # A program that is running cannot be written over, but it can be replaced. Whatever fails from here on, `undo` puts the
+    # StrCu that was there back and starts it again
     if systemctl is-active --quiet "$key"; then
         say "Stopping the running StrCu..." "Çalışan StrCu durduruluyor..."
         stopped=1
@@ -272,12 +289,20 @@ install_system() {
     systemctl daemon-reload
     systemctl enable --quiet "$key"
     systemctl start "$key"
-    stopped=''
     # Started is one thing, staying up another
     sleep 1
-    systemctl is-active --quiet "$key" ||
-        fail "StrCu was installed but does not stay up; journalctl -u $key says why." \
-            "StrCu kuruldu ama ayakta kalmıyor; nedenini journalctl -u $key söyler."
+    if ! systemctl is-active --quiet "$key"; then
+        [ -n "$update" ] ||
+            fail "StrCu was installed but does not stay up; journalctl -u $key says why." \
+                "StrCu kuruldu ama ayakta kalmıyor; nedenini journalctl -u $key söyler."
+        systemctl stop "$key" || true
+        systemctl reset-failed "$key" 2>/dev/null || true
+        stopped=1
+        fail "The new StrCu does not stay up, so the one before is back; journalctl -u $key says why." \
+            "Yeni StrCu ayakta kalmıyor; bu yüzden önceki geri kondu. Nedenini journalctl -u $key söyler."
+    fi
+    stopped=''
+    rm -f "$program/strcu.old"
     if [ -n "$update" ]; then
         tell Green "Updated: $program" "Güncellendi: $program"
         return
@@ -288,6 +313,14 @@ install_system() {
         "  bilgisayarla birlikte, kimse giriş yapmadan önce servis olarak başlıyor"
     say "  uninstall: StrCu's own settings, or $program/install.sh --uninstall" \
         "  kaldırmak için: StrCu'nun ayarları ya da $program/install.sh --uninstall"
+}
+
+undo() {
+    rm -f "$program/strcu.new"
+    if [ -e "$program/strcu.old" ]; then
+        mv -f "$program/strcu.old" "$program/strcu" || true
+    fi
+    [ -z "$stopped" ] || systemctl start "$key" || true
 }
 
 has_account() {
@@ -364,11 +397,13 @@ close_port() {
 }
 
 uninstall_system() {
+    alone
     systemctl disable --now --quiet "$key" 2>/dev/null || true
     rm -f "$unit" "$link" "$entry" "$icon"
     systemctl daemon-reload
     close_port
     rm -rf --one-file-system "$program" "$settings" "$logs"
+    rm -f "/run/$key-install.lock"
     if has_account && [ "$(id -u "$key")" -lt 1000 ]; then userdel "$key"; fi
     say "The service, the program and the settings were removed." "Servis, program ve ayarlar kaldırıldı."
 }

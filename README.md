@@ -67,11 +67,11 @@ are not marked as coming from the internet.
 
 ### Linux
 
-A 64-bit PC (x86-64) with systemd, glibc 2.39 or newer and **KDE Plasma 6.5 or newer on Wayland**. It is
-developed and tried on Arch Linux with Plasma 6.8 and Plasma's own sign-in screen; other distributions and other
-sign-in screens have not been tried yet, and [a report](https://github.com/sakirsek/strcu/issues) of how it goes
-there is welcome. GNOME, other desktops and X11 do not work. In a terminal, as yourself; it asks for your
-password once:
+A 64-bit PC (x86-64) with systemd, NetworkManager, glibc 2.39 or newer and **KDE Plasma 6.5 or newer on
+Wayland**. It is developed and tried on Arch Linux with Plasma 6.8 and Plasma's own sign-in screen; other
+distributions and other sign-in screens have not been tried yet, and [a
+report](https://github.com/sakirsek/strcu/issues) of how it goes there is welcome. GNOME, other desktops and X11
+do not work. In a terminal, as yourself; it asks for your password once:
 
 ```
 curl -fsSL https://github.com/sakirsek/strcu/releases/latest/download/install.sh | bash
@@ -102,7 +102,7 @@ checksum and its installer into a folder only administrators may write to (`%Pro
 `/run/strcu-update`), checks the program against its checksum and runs the installer itself, as the install line
 would, with no approval to give and no command to type. StrCu stops for less than a minute and starts again, the
 panel connects again by itself, and the log says how it went. If the update fails before the new program is in
-place, the StrCu that was there starts again.
+place, the StrCu that was there starts again. On Linux it also comes back when the new one does not stay up.
 
 Running the install line again updates StrCu too. Settings stay either way.
 
