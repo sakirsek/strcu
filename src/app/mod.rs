@@ -311,23 +311,23 @@ impl App {
             tunnel::save_token(token)?;
         }
         config::update(|c| c.access = Some(access))?;
-        self.end_setup().await;
+        self.end_setup(true).await;
         Ok(())
     }
 
-    /// Forgets the token and the Access settings; remote access is off afterwards.
+    /// Forgets the token and the Access settings; the tunnel closes at once and remote access is off afterwards.
     async fn forget_remote(&mut self) -> Result<()> {
         let r = tunnel::forget_token().and_then(|()| config::update(|c| c.access = None));
-        self.end_setup().await;
+        self.end_setup(true).await;
         r
     }
 
-    /// The setup is over: the trial closes and the saved tunnel opens from what the settings now say.
-    async fn end_setup(&mut self) {
+    /// The setup is over: the trial closes and the saved tunnel opens from what the settings now say. A setup that
+    /// left them as they were (`changed` false) and tried no token leaves the running tunnel alone.
+    async fn end_setup(&mut self, changed: bool) {
         self.setup.trial = None;
         self.setup.failed = None;
-        if self.setup.paused {
-            self.setup.paused = false;
+        if std::mem::take(&mut self.setup.paused) || changed {
             self.restart_remote().await;
         }
     }

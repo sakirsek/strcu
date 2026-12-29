@@ -282,7 +282,7 @@ async fn remote_setup(app: &mut App, shown: &mut Shown, ask: ipc::Tunnel, lang: 
             app.setup.failed = app.forget_remote().await.err().map(|e| i18n::from_error(&e));
             shown.stale = true;
         }
-        ipc::Tunnel::Cancel => app.end_setup().await,
+        ipc::Tunnel::Cancel => app.end_setup(false).await,
         ipc::Tunnel::State => {}
     }
     app.setup_state(lang).await
