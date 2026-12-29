@@ -13,7 +13,6 @@ mod update;
 
 use std::io::{Read, Seek, SeekFrom};
 use std::net::{Ipv4Addr, TcpListener};
-use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -23,7 +22,6 @@ use std::time::{Duration, SystemTime};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
-use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
 
 use crate::download::Progress;
 use crate::i18n::{self, Msg};
@@ -101,11 +99,7 @@ fn log_path() -> PathBuf {
 /// `known`, which is returned with it. Kept open while it starts, so what runs is what was read.
 fn verify(path: &Path, known: &[Known]) -> Result<(std::fs::File, Known)> {
     let not_it = || anyhow::Error::new(Msg::new("err.cloudflared_check").with("path", path.display().to_string()));
-    let mut file = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(FILE_SHARE_READ.0)
-        .open(path)
-        .map_err(|_| Msg::new("err.cloudflared_missing"))?;
+    let mut file = sys::proc::open_held(path).map_err(|_| Msg::new("err.cloudflared_missing"))?;
     let size = file.metadata()?.len();
     if !known.iter().any(|k| k.size == size) {
         return Err(not_it());
@@ -305,7 +299,7 @@ pub fn spawn_with(token: &str) -> Result<Tunnel> {
     let _held = verified(&exe)?;
     let log = std::fs::File::create(log_path())?;
     METRICS_PORT.store(free_port(crate::brand::METRICS), Ordering::Relaxed);
-    let starting = crate::agent::STARTING.lock().unwrap();
+    let starting = sys::agent::STARTING.lock().unwrap();
     // Its own updater stays off: StrCu takes a new version only once it has checked it (update.rs)
     let child = Command::new(&exe)
         .args(["tunnel", "--no-autoupdate", "--metrics", &metrics(), "run"])

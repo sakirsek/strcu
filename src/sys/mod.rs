@@ -8,16 +8,20 @@
 mod os;
 
 pub mod apps;
+pub mod clock;
 pub mod discover;
 pub mod input;
 pub mod net;
 pub mod ports;
 pub mod power;
 pub mod screen;
+pub mod service;
 pub mod uia;
 pub mod window;
 
-pub use os::{clipboard, desk, explorer, firewall, icons, init, instance, proc, sign, token};
+pub use os::{
+    acl, agent, clipboard, desk, explorer, firewall, folders, icons, init, installer, instance, pipe, proc, sign, token,
+};
 
 use serde::Serialize;
 

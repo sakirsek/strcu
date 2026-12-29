@@ -1,68 +1,24 @@
 //! The pipe itself: the listening end in the worker, the asking end in the window, the messages between
 //! them, and the checks on who is at the other end (see mod.rs for why each one is there).
 
-use std::fs::File;
-use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use tokio::sync::{mpsc, oneshot};
-use windows::Win32::Foundation::{
-    ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, HANDLE, HLOCAL, LocalFree,
-};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SDDL_REVISION_1, SE_KERNEL_OBJECT,
-};
-use windows::Win32::Security::{OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES};
-use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_ATTRIBUTE_NORMAL, FILE_FLAG_FIRST_PIPE_INSTANCE, FILE_SHARE_MODE, FlushFileBuffers, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX,
-};
-use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT, WaitNamedPipeW,
-};
-use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
-use windows::core::HSTRING;
 
 use crate::frame;
 use crate::i18n::Msg;
 use crate::log::ActionLog;
-use crate::sys::token::{own_session, own_sid, sid_string};
+use crate::sys::pipe::{Listener, Stream};
+use crate::sys::token::{TRUSTED, own_sid};
 
-use super::{ADMINS, Answer, Ask, Reply, Request, SYSTEM, VERSION, path};
-
-/// A pipe handle, held as a file for frame.rs and closed when dropped.
-struct Pipe(File);
-
-impl Pipe {
-    fn of(h: HANDLE) -> Pipe {
-        Pipe(unsafe { File::from_raw_handle(h.0) })
-    }
-
-    /// For what only a pipe can do: connect, flush, disconnect, tell who is there.
-    fn raw(&self) -> HANDLE {
-        HANDLE(self.0.as_raw_handle())
-    }
-}
+use super::{Answer, Ask, Reply, Request, VERSION, path};
 
 /// The biggest message either end sends or accepts; the log, the longest, stays far below it.
 const MAX_FRAME: u32 = 1 << 20;
 
-/// Each end's buffer: a status with its events fits in one go.
-const BUFFER: u32 = 64 * 1024;
-
-/// How long the window waits while another client is being taken on.
-const BUSY_WAIT: Duration = Duration::from_secs(3);
-
 /// The listening end, in the worker.
-pub struct Server {
-    name: String,
-    sddl: HSTRING,
-    /// The instance waiting for the next client; None when it could not be made, until the next round
-    next: Option<Pipe>,
-}
+pub struct Server(Listener);
 
 impl Server {
     /// Claims the name, and fails when something else holds it: that is what keeps anything else from posing
@@ -72,9 +28,7 @@ impl Server {
     }
 
     fn open_named(name: &str) -> Result<Server> {
-        let sddl = HSTRING::from(acl());
-        let next = instance(name, &sddl, true).with_context(|| format!("{name}: cannot be opened"))?;
-        Ok(Server { name: name.to_string(), sddl, next: Some(next) })
+        Ok(Server(Listener::open(name).with_context(|| format!("{name}: cannot be opened"))?))
     }
 
     /// Serves clients until the process ends, each on a thread of its own; `answer` never sees a request of
@@ -86,134 +40,39 @@ impl Server {
         F: Fn(Request) -> Answer + Clone + Send + 'static,
     {
         let mut said: Option<String> = None;
-        let mut say = |e: anyhow::Error, said: &mut Option<String>| {
-            let why = format!("{e:#}");
-            if said.as_deref() != Some(why.as_str()) {
-                trouble(why.clone());
-                *said = Some(why);
-            }
-        };
         loop {
-            let client = match self.next.take() {
-                Some(client) => client,
-                None => match instance(&self.name, &self.sddl, false) {
-                    Ok(client) => client,
-                    Err(e) => {
-                        say(e.context("listening for the window"), &mut said);
-                        std::thread::sleep(Duration::from_secs(1));
-                        continue;
-                    }
-                },
-            };
-            // The next instance is listening before this client is served, so another window finds the pipe;
-            // one that cannot be made now is made on the next round
-            match instance(&self.name, &self.sddl, false) {
-                Ok(next) => self.next = Some(next),
-                Err(e) => say(e.context("listening for the next window"), &mut said),
-            }
-            match unsafe { ConnectNamedPipe(client.raw(), None) } {
-                Ok(()) => {}
-                Err(e) if e.code() == ERROR_PIPE_CONNECTED.to_hresult() => {}
-                // A window that came and went before it was taken on: nothing to serve
-                Err(e) if e.code() == ERROR_NO_DATA.to_hresult() => {
-                    unsafe {
-                        let _ = DisconnectNamedPipe(client.raw());
-                    }
-                    continue;
+            let client = self.0.accept(&mut |e| {
+                let why = format!("{e:#}");
+                if said.as_deref() != Some(why.as_str()) {
+                    trouble(why.clone());
+                    said = Some(why);
                 }
-                Err(e) => {
-                    say(anyhow::Error::from(e).context("waiting for the window"), &mut said);
-                    std::thread::sleep(Duration::from_millis(100));
-                    continue;
-                }
-            }
+            });
+            let Some(client) = client else { continue };
             // Working again: the same trouble later is news
             said = None;
             let answer = answer.clone();
             std::thread::spawn(move || {
                 let _ = converse(&client, answer);
-                unsafe {
-                    let _ = FlushFileBuffers(client.raw());
-                    let _ = DisconnectNamedPipe(client.raw());
-                }
+                client.finish();
             });
         }
     }
 }
 
 /// One client, until it goes away.
-fn converse(client: &Pipe, answer: impl Fn(Request) -> Answer) -> Result<()> {
-    allowed(client.raw())?;
-    while let Some(body) = frame::read(&client.0, MAX_FRAME)? {
+fn converse(client: &Stream, answer: impl Fn(Request) -> Answer) -> Result<()> {
+    client.allowed()?;
+    while let Some(body) = frame::read(client, MAX_FRAME)? {
         let reply = match serde_json::from_slice::<Request>(&body) {
             Ok(req) if req.v != VERSION => Answer::WrongVersion { want: VERSION },
             Ok(req) => answer(req),
             // A newer window asking for something unknown here, or a program that is not ours
             Err(_) => Answer::Failed { reason: crate::i18n::term().t("err.unknown_ask") },
         };
-        frame::write(&client.0, &serde_json::to_vec(&Reply { v: VERSION, answer: reply })?, MAX_FRAME)?;
+        frame::write(client, &serde_json::to_vec(&Reply { v: VERSION, answer: reply })?, MAX_FRAME)?;
     }
     Ok(())
-}
-
-/// The access list says who may open the pipe; this says from where. Only the session on the physical
-/// screen counts, so a second user over a remote desktop cannot drive this screen.
-fn allowed(pipe: HANDLE) -> Result<()> {
-    let mut pid = 0u32;
-    unsafe { GetNamedPipeClientProcessId(pipe, &mut pid) }.context("who is asking")?;
-    let mut session = u32::MAX;
-    unsafe { ProcessIdToSessionId(pid, &mut session) }.context("which session is asking")?;
-    if session != crate::svc::console_session() && session != own_session() {
-        bail!("session {session} is not the one at the screen");
-    }
-    Ok(())
-}
-
-/// Running as the computer (the service and its worker) rather than as the person who started StrCu.
-pub fn as_system() -> bool {
-    own_sid().is_some_and(|sid| sid == SYSTEM)
-}
-
-/// Who may open the pipe: the system, whoever is signed in here, and StrCu's own account. No owner is
-/// named: a normal user may not hand ownership to the system (error 1307).
-fn acl() -> String {
-    let mut sddl = "D:(A;;GA;;;SY)(A;;GRGW;;;IU)".to_string();
-    if let Some(sid) = own_sid().filter(|s| s != SYSTEM) {
-        sddl.push_str(&format!("(A;;GA;;;{sid})"));
-    }
-    sddl
-}
-
-/// One listening instance of the pipe. `first` claims the name and fails if it is taken.
-fn instance(name: &str, sddl: &HSTRING, first: bool) -> Result<Pipe> {
-    let mut open = PIPE_ACCESS_DUPLEX;
-    if first {
-        open |= FILE_FLAG_FIRST_PIPE_INSTANCE;
-    }
-    unsafe {
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &mut sd, None)?;
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: sd.0,
-            bInheritHandle: false.into(),
-        };
-        let h = CreateNamedPipeW(
-            &HSTRING::from(name),
-            open,
-            PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-            PIPE_UNLIMITED_INSTANCES,
-            BUFFER,
-            BUFFER,
-            0,
-            Some(&sa),
-        );
-        let _ = LocalFree(Some(HLOCAL(sd.0)));
-        if h.is_invalid() {
-            bail!("{}", std::io::Error::last_os_error());
-        }
-        Ok(Pipe::of(h))
-    }
 }
 
 /// An ask from the window, and where its answer goes.
@@ -264,7 +123,7 @@ impl Asks {
 
 /// The asking end: the terminal window.
 pub struct Link {
-    pipe: Pipe,
+    pipe: Stream,
 }
 
 impl Link {
@@ -279,42 +138,19 @@ impl Link {
 
     /// `mine`: a pipe of our own account counts as StrCu's as well (see `ours`).
     fn connect_named(name: &str, mine: bool) -> Result<Link> {
-        let wide = HSTRING::from(name);
-        let until = Instant::now() + BUSY_WAIT;
-        loop {
-            match unsafe {
-                CreateFileW(
-                    &wide,
-                    (GENERIC_READ | GENERIC_WRITE).0,
-                    FILE_SHARE_MODE::default(),
-                    None,
-                    OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
-                    None,
-                )
-            } {
-                Ok(h) => {
-                    let pipe = Pipe::of(h);
-                    let owner = owner_sid(pipe.raw()).context("who answers on the pipe")?;
-                    if !ours(&owner, mine.then(own_sid).flatten().as_deref()) {
-                        bail!("the pipe belongs to {owner}, which is neither the computer nor us");
-                    }
-                    return Ok(Link { pipe });
-                }
-                // Another client is being taken on; its thread frees the instance in a moment
-                Err(e) if e.code() == ERROR_PIPE_BUSY.to_hresult() && Instant::now() < until => unsafe {
-                    let _ = WaitNamedPipeW(&wide, 200);
-                },
-                Err(e) => return Err(e).with_context(|| format!("{name}: cannot be reached")),
-            }
+        let pipe = Stream::connect(name).with_context(|| format!("{name}: cannot be reached"))?;
+        let owner = pipe.owner().context("who answers on the pipe")?;
+        if !ours(&owner, mine.then(own_sid).flatten().as_deref()) {
+            bail!("the pipe belongs to {owner}, which is neither the computer nor us");
         }
+        Ok(Link { pipe })
     }
 
     /// One ask, one answer. `token` is the session from [`Ask::SignIn`]; the asks that only read need none.
     pub fn ask(&mut self, ask: Ask, token: Option<&str>) -> Result<Answer> {
         let req = Request { v: VERSION, token: token.map(str::to_string), ask };
-        frame::write(&self.pipe.0, &serde_json::to_vec(&req)?, MAX_FRAME)?;
-        let Some(body) = frame::read(&self.pipe.0, MAX_FRAME)? else {
+        frame::write(&self.pipe, &serde_json::to_vec(&req)?, MAX_FRAME)?;
+        let Some(body) = frame::read(&self.pipe, MAX_FRAME)? else {
             bail!("StrCu closed the pipe without answering")
         };
         let reply: Reply = serde_json::from_slice(&body).context("the answer could not be read")?;
@@ -324,34 +160,22 @@ impl Link {
 
 // ---------- who we are ----------
 
-/// Whose pipe we talk to: the system, the administrators (what a service makes is theirs), or `me` when StrCu
-/// may run as us. A person's program cannot give what it makes to the first two, so their pipe was made with
-/// the rights StrCu runs with.
+/// Whose pipe we talk to: the computer's own accounts, or `me` when StrCu may run as us. A person's program
+/// cannot give what it makes to the first, so their pipe was made with the rights StrCu runs with.
 fn ours(owner: &str, me: Option<&str>) -> bool {
-    owner == SYSTEM || owner == ADMINS || me == Some(owner)
-}
-
-/// Who created this pipe.
-fn owner_sid(pipe: HANDLE) -> Result<String> {
-    unsafe {
-        let mut owner = PSID::default();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        GetSecurityInfo(pipe, SE_KERNEL_OBJECT, OWNER_SECURITY_INFORMATION, Some(&mut owner), None, None, None, Some(&mut sd))
-            .ok()?;
-        let s = sid_string(owner);
-        let _ = LocalFree(Some(HLOCAL(sd.0)));
-        s.context("the owner could not be read")
-    }
+    TRUSTED.contains(&owner) || me == Some(owner)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::ipc::{Change, Status};
 
     /// A name of its own per test: the first-instance flag forbids sharing one, and StrCu may hold the real one.
     fn test_path(what: &str) -> String {
-        format!(r"\\.\pipe\strcu-test-{what}-{}", std::process::id())
+        crate::sys::pipe::place(&format!("strcu-test-{what}-{}", std::process::id()))
     }
 
     /// A server on a thread of its own, answering with `answer`.
@@ -364,8 +188,9 @@ mod tests {
     fn only_a_pipe_of_the_computers_or_our_own_is_talked_to() {
         let me = own_sid().expect("this process has an account");
         for mine in [None, Some(me.as_str())] {
-            assert!(ours(SYSTEM, mine), "the computer itself");
-            assert!(ours(ADMINS, mine), "what a service makes comes out owned by the administrators");
+            for computer in TRUSTED {
+                assert!(ours(computer, mine), "the computer itself: {computer}");
+            }
             // Another account on this computer could claim the name first; its pipe is not talked to
             assert!(!ours("S-1-5-21-1111111111-2222222222-3333333333-1001", mine));
             assert!(!ours("S-1-1-0", mine), "everyone");
@@ -373,18 +198,6 @@ mod tests {
         // Our own account counts only where StrCu may be running as us
         assert!(ours(&me, Some(&me)), "a StrCu started by hand, with no service on this computer");
         assert!(!ours(&me, None), "with the service installed, a pipe of ours is somebody else's doing");
-    }
-
-    #[test]
-    fn the_access_list_holds_the_system_and_whoever_is_signed_in() {
-        let sddl = acl();
-        assert!(sddl.starts_with("D:"), "{sddl}");
-        assert!(sddl.contains("(A;;GA;;;SY)"), "{sddl}");
-        assert!(sddl.contains(";IU)"), "{sddl}");
-        // And our own account, unless we are the system already
-        if let Some(sid) = own_sid().filter(|s| s != SYSTEM) {
-            assert!(sddl.contains(&sid), "{sddl}");
-        }
     }
 
     #[test]
@@ -424,8 +237,8 @@ mod tests {
         serving(&name, |_| panic!("a request of another version must not be answered"));
         let link = Link::connect_named(&name, true).unwrap();
         let req = Request { v: VERSION + 1, token: None, ask: Ask::Settings };
-        frame::write(&link.pipe.0, &serde_json::to_vec(&req).unwrap(), MAX_FRAME).unwrap();
-        let body = frame::read(&link.pipe.0, MAX_FRAME).unwrap().unwrap();
+        frame::write(&link.pipe, &serde_json::to_vec(&req).unwrap(), MAX_FRAME).unwrap();
+        let body = frame::read(&link.pipe, MAX_FRAME).unwrap().unwrap();
         let reply: Reply = serde_json::from_slice(&body).unwrap();
         assert_eq!(reply.answer, Answer::WrongVersion { want: VERSION });
     }

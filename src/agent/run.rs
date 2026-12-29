@@ -3,18 +3,14 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::windows::io::IntoRawHandle;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation};
-use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-use windows::Win32::System::WindowsProgramming::GetUserNameW;
-use windows::core::PWSTR;
 
 use crate::files;
 use crate::frame;
 use crate::i18n::{Msg, Written};
+use crate::sys::agent::{hand_over, keep_to_ourselves, raw_of};
 use crate::sys::{apps, clipboard, icons, token};
 
 use super::{Did, Job, MAX_FRAME};
@@ -33,23 +29,11 @@ pub fn run() -> Result<()> {
         };
         frame::write(&mut answers, &serde_json::to_vec(&answer)?, MAX_FRAME)?;
         answers.flush()?;
-    }
-    Ok(())
-}
-
-/// Our ends of the two pipes come in inheritable. Anything the agent starts with inheritance on (an app, a
-/// file opened as a double-click opens it) would hold them open after the agent is gone, and the worker could
-/// not tell a stuck agent from a slow one.
-fn keep_to_ourselves() {
-    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        if let Ok(h) = unsafe { GetStdHandle(which) } {
-            not_inherited(h);
+        if let Did::Opened { file, .. } | Did::Made { file, .. } = answer {
+            hand_over(file)?;
         }
     }
-}
-
-fn not_inherited(h: HANDLE) {
-    let _ = unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
+    Ok(())
 }
 
 /// What the agent keeps between jobs.
@@ -110,7 +94,7 @@ fn make(name: &str, mind: &mut Mind) -> Result<Did> {
     let tmp = files::free_path(&dir, &format!("{name}.{token}{}", files::PART));
     let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
     mind.coming.insert(token, Coming { tmp, name });
-    Ok(Did::Made { file: file.into_raw_handle() as isize, token })
+    Ok(Did::Made { file: raw_of(file), token })
 }
 
 /// The file is whole: it gets its own name, or the next free one beside it.
@@ -148,7 +132,7 @@ fn sweep(dir: &Path) {
 /// Opens a file and hands the handle over open: it is the asker's from here (`Agent::ask` brings it over).
 fn opened(path: &Path) -> Result<Did> {
     let (file, name, size) = files::open_read(path)?;
-    Ok(Did::Opened { file: file.into_raw_handle() as isize, name, size })
+    Ok(Did::Opened { file: raw_of(file), name, size })
 }
 
 /// Opens an app from the list, so nothing the phone was not shown can start. The last `Apps` list is used,
@@ -163,12 +147,8 @@ fn launch(id: &str, known: &mut Vec<apps::App>) -> Result<apps::App> {
 }
 
 pub(super) fn who() -> Result<Did> {
-    let mut name = [0u16; 257];
-    let mut len = name.len() as u32;
-    unsafe { GetUserNameW(Some(PWSTR(name.as_mut_ptr())), &mut len) }.context("the account name")?;
     Ok(Did::Who {
-        // The length counts the closing zero
-        user: String::from_utf16_lossy(&name[..(len as usize).saturating_sub(1)]),
+        user: token::user_name()?,
         session: token::own_session(),
         elevated: token::elevated(),
     })
@@ -177,8 +157,6 @@ pub(super) fn who() -> Result<Did> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::CloseHandle;
-    use crate::agent::tests::inheritable_pipe;
 
     #[test]
     fn the_agent_can_say_who_it_is() {
@@ -186,23 +164,5 @@ mod tests {
         let Did::Who { user, session, .. } = who().unwrap() else { panic!("another answer") };
         assert!(!user.is_empty());
         assert_ne!(session, u32::MAX);
-    }
-
-    #[test]
-    fn the_agents_own_pipes_are_not_handed_on() {
-        use windows::Win32::Foundation::GetHandleInformation;
-        let inherited = |h: HANDLE| {
-            let mut flags = 0u32;
-            unsafe { GetHandleInformation(h, &mut flags) }.unwrap();
-            flags & HANDLE_FLAG_INHERIT.0 != 0
-        };
-        let (read, write) = inheritable_pipe();
-        assert!(inherited(read), "a pipe end the worker hands over comes in inheritable");
-        not_inherited(read);
-        assert!(!inherited(read), "and the agent keeps it to itself");
-        unsafe {
-            let _ = CloseHandle(read);
-            let _ = CloseHandle(write);
-        }
     }
 }

@@ -8,8 +8,6 @@
 //! The worker talks to it over its stdin and stdout, so there is no name to take or listen on, and starts it
 //! again when it stops. StrCu started by a person is that person already and does the jobs itself.
 
-use std::fs::File;
-use std::os::windows::io::FromRawHandle;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -26,7 +24,7 @@ mod spawn;
 
 pub use run::run;
 pub use spawn::Agent;
-pub(crate) use spawn::STARTING;
+pub use crate::sys::agent::file_of;
 use run::{Mind, done, who};
 
 /// The biggest job or answer: a screenshot of a large screen as a PNG, in base64.
@@ -166,11 +164,6 @@ impl Did {
             other => anyhow!("the agent answered {other:?}"),
         }
     }
-}
-
-/// The file behind a handle an answer carried, now that it is ours.
-pub fn file_of(handle: isize) -> File {
-    unsafe { File::from_raw_handle(handle as *mut _) }
 }
 
 // ---------- the way to the agent ----------
@@ -313,9 +306,6 @@ mod bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows::Win32::Foundation::HANDLE;
-    use windows::Win32::Security::SECURITY_ATTRIBUTES;
-    use windows::Win32::System::Pipes::CreatePipe;
     use crate::i18n;
 
     #[test]
@@ -409,23 +399,15 @@ mod tests {
         assert_eq!(serde_json::from_str::<Did>(&text).unwrap(), Did::Icon { png });
     }
 
-    /// An inheritable pipe of this test's own: (read end, write end).
-    pub(super) fn inheritable_pipe() -> (HANDLE, HANDLE) {
-        let sa = SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: std::ptr::null_mut(),
-            bInheritHandle: true.into(),
-        };
-        let (mut read, mut write) = (HANDLE::default(), HANDLE::default());
-        unsafe { CreatePipe(&mut read, &mut write, Some(&sa), 0) }.unwrap();
-        (read, write)
-    }
-
     /// A program on the two pipes that reads nothing and answers nothing for half a minute.
     pub(super) fn silent() -> Agent {
         use std::process::{Command, Stdio};
-        let child = Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", "Start-Sleep 30"])
+        let (program, args): (_, &[&str]) = match cfg!(windows) {
+            true => ("powershell.exe", &["-NoProfile", "-Command", "Start-Sleep 30"]),
+            false => ("sleep", &["30"]),
+        };
+        let child = Command::new(program)
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

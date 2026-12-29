@@ -6,20 +6,16 @@
 //! shows what came back. Anything that changes something needs the panel password once per window, which
 //! `super::sign_in` asks for when StrCu says so.
 
-use std::path::{Path, PathBuf};
-
 use anyhow::Result;
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{HSTRING, w};
 
 use super::frame::{Frame, Span, Tone, span};
 use super::live::{Live, Said};
 use super::wizard;
 use super::{Io, Notice, Step, choose, footer, header, hint_back, option, prompt, read_line};
 use crate::i18n::{self, Lang, Msg};
-use crate::{brand, ipc};
+use crate::ipc;
 use crate::pair::unix_now;
+use crate::sys::installer;
 
 /// What the menu shows next to each item.
 pub struct Values {
@@ -390,12 +386,6 @@ async fn stop(io: &mut impl Io, live: &mut Live) -> Result<Step<Option<Notice>>>
 
 // ---------- uninstalling StrCu ----------
 
-/// The copy of install.ps1 the installer keeps beside the program; Uninstall in Installed apps runs it too.
-fn uninstaller() -> PathBuf {
-    let programs = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    PathBuf::from(programs).join(brand::KEY).join("install.ps1")
-}
-
 pub fn uninstall_view(t: &Lang, typed: &str) -> Frame {
     let mut f = Frame::default();
     header(&mut f, &title(t, "set.uninstall"), Vec::new());
@@ -421,29 +411,16 @@ async fn uninstall(io: &mut impl Io, live: &mut Live) -> Result<Step<Option<Noti
         Step::Done(_) | Step::Back => return Ok(Step::Done(None)),
         Step::Quit => return Ok(Step::Quit),
     }
-    let script = uninstaller();
+    let script = installer::uninstaller();
     if !script.is_file() {
         let missing = Msg::new("set.uninstall_missing").with("path", script.display().to_string());
         return Ok(Step::Done(Some(Notice::Err(missing))));
     }
-    if !start_uninstaller(&script) {
+    if !installer::start_uninstaller(&script) {
         return Ok(Step::Done(Some(Notice::Err(Msg::new("set.uninstall_failed")))));
     }
     live.uninstalling();
     Ok(Step::Back)
-}
-
-/// Windows PowerShell in a new console window. It waits for Enter at the end, so what it did can be read.
-fn start_uninstaller(script: &Path) -> bool {
-    let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let ps = HSTRING::from(format!(r"{windir}\System32\WindowsPowerShell\v1.0\powershell.exe"));
-    let args = HSTRING::from(format!(
-        r#"-NoProfile -ExecutionPolicy Bypass -File "{}" -Uninstall -Yes -Pause"#,
-        script.display()
-    ));
-    // Started in the Windows folder rather than the program folder, which the uninstaller deletes
-    let r = unsafe { ShellExecuteW(None, w!("open"), &ps, &args, &HSTRING::from(windir), SW_SHOWNORMAL) };
-    r.0 as isize > 32
 }
 
 // ---------- port ----------

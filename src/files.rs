@@ -9,22 +9,16 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
-use windows::Win32::System::Com::CoTaskMemFree;
-use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_Pictures, FOLDERID_Videos, KF_FLAG_DEFAULT,
-    SHGetKnownFolderPath,
-};
 
 use crate::agent;
 use crate::i18n::Msg;
-use crate::sys::explorer;
+use crate::sys::{explorer, folders};
 
 /// Size of the pieces a file from the phone comes in.
 pub const CHUNK: usize = 4 * 1024 * 1024;
@@ -46,21 +40,9 @@ pub enum Root {
     Videos,
 }
 
-/// Where the folder is on this computer (it may have been moved, to OneDrive say).
+/// Where the folder is on this computer.
 pub fn root_dir(root: Root) -> Result<PathBuf> {
-    let id = match root {
-        Root::Desktop => &FOLDERID_Desktop,
-        Root::Documents => &FOLDERID_Documents,
-        Root::Downloads => &FOLDERID_Downloads,
-        Root::Pictures => &FOLDERID_Pictures,
-        Root::Videos => &FOLDERID_Videos,
-    };
-    unsafe {
-        let p = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None)?;
-        let s = p.to_string();
-        CoTaskMemFree(Some(p.0 as _));
-        Ok(PathBuf::from(s?))
-    }
+    folders::of(root)
 }
 
 /// `rel` (names separated by `/`) under `root`, checked to stay inside it once links are followed.
@@ -93,16 +75,14 @@ pub struct Entry {
 /// What a folder holds, hidden and system files left out: folders by name, then files newest first. The
 /// second value is true when there were more than `MAX_ENTRIES`.
 pub fn list(dir: &Path) -> Result<(Vec<Entry>, bool)> {
-    const HIDDEN: u32 = 0x2;
-    const SYSTEM: u32 = 0x4;
     let mut out = Vec::new();
     for e in std::fs::read_dir(dir)?.flatten() {
         let Ok(m) = e.metadata() else { continue };
-        if m.file_attributes() & (HIDDEN | SYSTEM) != 0 {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if folders::hidden(&name, &m) {
             continue;
         }
         let modified = m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
-        let name = e.file_name().to_string_lossy().into_owned();
         out.push(Entry { name, dir: m.is_dir(), size: if m.is_dir() { 0 } else { m.len() }, modified });
     }
     out.sort_by(|a, b| match (a.dir, b.dir) {

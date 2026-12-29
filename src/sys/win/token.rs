@@ -1,6 +1,7 @@
 //! Who a process is: this one's account and session, and whether a process runs as administrator. The pipe,
 //! the settings folder, the agent and the window list all ask.
 
+use anyhow::{Context, Result};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
 use windows::Win32::Security::{
@@ -8,7 +9,33 @@ use windows::Win32::Security::{
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentProcessId, OpenProcessToken};
+use windows::Win32::System::WindowsProgramming::GetUserNameW;
 use windows::core::PWSTR;
+
+/// The system account, which is what StrCu runs as once it is a service.
+pub const SYSTEM: &str = "S-1-5-18";
+/// The administrators: what a service makes comes out owned by this group rather than by the system.
+pub const ADMINS: &str = "S-1-5-32-544";
+
+/// The account the settings folder is given to.
+pub const COMPUTER: &str = SYSTEM;
+/// The accounts whose files and pipes may be StrCu's own. A person's program cannot give what it makes to
+/// either, so what belongs to them was made with the rights StrCu runs with.
+pub const TRUSTED: &[&str] = &[SYSTEM, ADMINS];
+
+/// Running as the computer (the service and its worker) rather than as the person who started StrCu.
+pub fn as_computer() -> bool {
+    own_sid().is_some_and(|sid| sid == SYSTEM)
+}
+
+/// The account's name, as Windows writes it.
+pub fn user_name() -> Result<String> {
+    let mut name = [0u16; 257];
+    let mut len = name.len() as u32;
+    unsafe { GetUserNameW(Some(PWSTR(name.as_mut_ptr())), &mut len) }.context("the account name")?;
+    // The length counts the closing zero
+    Ok(String::from_utf16_lossy(&name[..(len as usize).saturating_sub(1)]))
+}
 
 /// This process's own account, as an SID string ("S-1-5-18" for the system).
 pub fn own_sid() -> Option<String> {

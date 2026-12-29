@@ -1,19 +1,26 @@
 //! The operating system layer on Windows.
 
+pub mod acl;
+pub mod agent;
 pub mod apps;
 pub mod clipboard;
+pub mod clock;
 pub mod desk;
 pub mod discover;
 pub mod explorer;
 pub mod firewall;
+pub mod folders;
 pub mod icons;
 pub mod input;
+pub mod installer;
 pub mod instance;
 pub mod net;
+pub mod pipe;
 pub mod ports;
 pub mod power;
 pub mod proc;
 pub mod screen;
+pub mod service;
 pub mod sign;
 pub mod token;
 pub mod uia;

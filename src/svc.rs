@@ -6,33 +6,16 @@
 //! only SYSTEM may put a token in another session. When the screen moves to another session (sign-out, user
 //! switch) or the worker stops, it is started again.
 
-use std::ffi::OsString;
-use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
-use windows::Win32::Security::{
-    DuplicateTokenEx, SECURITY_ATTRIBUTES, SecurityIdentification, SetTokenInformation, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE,
-    TOKEN_QUERY, TokenPrimary, TokenSessionId,
-};
-use windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId;
-use windows::Win32::System::Threading::{
-    CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessAsUserW, GetCurrentProcess, OpenProcessToken,
-    PROCESS_INFORMATION, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
-};
-use windows::core::PWSTR;
-use windows_service::service::{
-    ServiceControl, ServiceControlAccept, ServiceExitCode, ServiceState, ServiceStatus, ServiceType,
-};
-use windows_service::service::ServiceAccess;
-use windows_service::service_control_handler::{self, ServiceControlHandlerResult};
-use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
-use windows_service::{define_windows_service, service_dispatcher};
+use anyhow::Result;
 
 use crate::i18n::{self, Msg};
 use crate::log::ActionLog;
 use crate::sys::ports::Kept;
+use crate::sys::service::{self, Control, State};
+
+pub use crate::sys::service::{console_session, installed, stop, while_stopped};
 
 /// No session is on the screen: nobody has signed in yet, or the computer is switching between users.
 const NO_SESSION: u32 = u32::MAX;
@@ -52,27 +35,11 @@ const LONGEST: Duration = Duration::from_secs(60);
 /// `strcu service`, how Windows starts StrCu; returns when Windows stops it. Run by hand it cannot connect to
 /// the service controller.
 pub fn run() -> Result<()> {
-    service_dispatcher::start(crate::brand::KEY, ffi_service_main)?;
-    Ok(())
+    service::run()
 }
 
-/// Stops the service and the worker with it, until the next boot. The worker may, as SYSTEM; the panel
-/// password stands in front of it (ipc.rs). Without a service (a worker run by hand) the caller just returns.
-pub fn stop() -> Result<()> {
-    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-    match manager.open_service(crate::brand::KEY, ServiceAccess::STOP) {
-        Ok(service) => {
-            service.stop()?;
-            Ok(())
-        }
-        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => Ok(()),
-        Err(e) => Err(e.into()),
-    }
-}
-
-define_windows_service!(ffi_service_main, service_main);
-
-fn service_main(_args: Vec<OsString>) {
+/// The service from its start to its end, once the system has it running (sys `service::run`).
+pub fn main() {
     // What this service says from here on is also left in a file, for the parts of StrCu that cannot ask it
     crate::log::start_handover();
     let log = ActionLog::for_service();
@@ -86,31 +53,7 @@ fn service_main(_args: Vec<OsString>) {
 }
 
 fn serve(log: &ActionLog) -> Result<()> {
-    let (tx, events) = mpsc::channel::<Event>();
-    let handler = move |control| match control {
-        ServiceControl::Interrogate => ServiceControlHandlerResult::NoError,
-        ServiceControl::Stop => {
-            let _ = tx.send(Event::Stop);
-            ServiceControlHandlerResult::NoError
-        }
-        // Signing in or out, locking, switching users: the screen may belong to another session now
-        ServiceControl::SessionChange(_) => {
-            let _ = tx.send(Event::SessionChange);
-            ServiceControlHandlerResult::NoError
-        }
-        _ => ServiceControlHandlerResult::NotImplemented,
-    };
-    let status = service_control_handler::register(crate::brand::KEY, handler)?;
-    let report = |state, accepted| ServiceStatus {
-        service_type: ServiceType::OWN_PROCESS,
-        current_state: state,
-        controls_accepted: accepted,
-        exit_code: ServiceExitCode::Win32(0),
-        checkpoint: 0,
-        wait_hint: Duration::default(),
-        process_id: None,
-    };
-    status.set_service_status(report(ServiceState::Running, ServiceControlAccept::STOP | ServiceControlAccept::SESSION_CHANGE))?;
+    let control = Control::register()?;
     log.add(Msg::new("ev.service_started"), true);
     // Before any worker listens on them
     keep_ports(log);
@@ -169,9 +112,8 @@ fn serve(log: &ActionLog) -> Result<()> {
                 }
             }
         }
-        match events.recv_timeout(LOOK) {
-            Ok(Event::Stop) | Err(RecvTimeoutError::Disconnected) => break,
-            Ok(Event::SessionChange) | Err(RecvTimeoutError::Timeout) => {}
+        if control.stop_asked(LOOK) {
+            break;
         }
     }
 
@@ -179,8 +121,7 @@ fn serve(log: &ActionLog) -> Result<()> {
         w.stop();
     }
     log.add(Msg::new("ev.service_stopped"), true);
-    status.set_service_status(report(ServiceState::Stopped, ServiceControlAccept::empty()))?;
-    Ok(())
+    control.stopped()
 }
 
 /// Sets the panel's port and cloudflared's aside in Windows (sys/ports.rs). Tried at every start, so a port
@@ -198,66 +139,16 @@ fn keep_ports(log: &ActionLog) {
 /// Why nothing answered the control window: what Windows says about the service, and the last thing the
 /// service said (log.rs).
 pub fn not_running() -> Msg {
-    why(state(), crate::log::handed_over().into_iter().next_back().map(|e| e.msg))
-}
-
-/// What Windows says about the service, or `None` when it is not installed; anybody may ask.
-fn state() -> Option<ServiceState> {
-    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT).ok()?;
-    let service = manager.open_service(crate::brand::KEY, ServiceAccess::QUERY_STATUS).ok()?;
-    service.query_status().ok().map(|s| s.current_state)
-}
-
-/// Runs `f` with the service stopped, and starts it again if it was running: for a settings change the
-/// running StrCu must neither overwrite nor miss. Needs an administrator.
-pub fn while_stopped<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
-    let manager = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)?;
-    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::START;
-    let service = match manager.open_service(crate::brand::KEY, access) {
-        Ok(service) => service,
-        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060) => return f(),
-        Err(e) => return Err(e.into()),
-    };
-    let was = service.query_status()?.current_state;
-    if was != ServiceState::Stopped {
-        if was != ServiceState::StopPending {
-            service.stop()?;
-        }
-        // About as long as Windows itself gives a service to stop
-        let until = Instant::now() + Duration::from_secs(30);
-        while service.query_status()?.current_state != ServiceState::Stopped {
-            if Instant::now() > until {
-                bail!("StrCu did not stop");
-            }
-            std::thread::sleep(Duration::from_millis(200));
-        }
-    }
-    let done = f();
-    if matches!(was, ServiceState::Running | ServiceState::StartPending) {
-        service.start::<&str>(&[])?;
-    }
-    done
-}
-
-/// Is the service installed, running or not? Only "no such service" counts as no; any other failure to ask
-/// leaves it at yes, the side that trusts less.
-pub fn installed() -> bool {
-    let Ok(manager) = ServiceManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT) else {
-        return true;
-    };
-    !matches!(
-        manager.open_service(crate::brand::KEY, ServiceAccess::QUERY_STATUS),
-        Err(windows_service::Error::Winapi(e)) if e.raw_os_error() == Some(1060)
-    )
+    why(service::state(), crate::log::handed_over().into_iter().next_back().map(|e| e.msg))
 }
 
 /// The two halves put together, kept apart from the asking so it can be tried on its own.
-fn why(state: Option<ServiceState>, said: Option<Msg>) -> Msg {
+fn why(state: Option<State>, said: Option<Msg>) -> Msg {
     let state = state.map(|s| {
         Msg::new(match s {
-            ServiceState::Running => "term.service_running",
-            ServiceState::Stopped => "term.service_stopped",
-            _ => "term.service_between",
+            State::Running => "term.service_running",
+            State::Stopped => "term.service_stopped",
+            State::Between => "term.service_between",
         })
     });
     let why = match (state, said) {
@@ -272,19 +163,9 @@ fn why(state: Option<ServiceState>, said: Option<Msg>) -> Msg {
     }
 }
 
-enum Event {
-    Stop,
-    SessionChange,
-}
-
-/// The session on the physical screen, or `NO_SESSION` while there is none.
-pub fn console_session() -> u32 {
-    unsafe { WTSGetActiveConsoleSessionId() }
-}
-
 /// The worker process this service keeps alive.
 struct Worker {
-    handle: HANDLE,
+    process: service::Worker,
     session: u32,
     started: Instant,
 }
@@ -332,58 +213,17 @@ impl Backoff {
 
 impl Worker {
     fn has_stopped(&self) -> bool {
-        unsafe { WaitForSingleObject(self.handle, 0) == WAIT_OBJECT_0 }
+        self.process.has_stopped()
     }
 
     fn stop(self) {
-        unsafe {
-            let _ = TerminateProcess(self.handle, 0);
-            let _ = CloseHandle(self.handle);
-        }
+        self.process.stop();
     }
 }
 
-/// Runs `strcu worker` as SYSTEM on the visible desktop of the physical screen's session, with a copy of the
-/// service's own token moved to that session.
+/// Runs `strcu worker` in the session on the screen, with the rights that reach the lock screen.
 fn start_worker(session: u32) -> Result<Worker> {
-    let exe = std::env::current_exe()?;
-    let mut cmd: Vec<u16> = format!("\"{}\" worker\0", exe.display()).encode_utf16().collect();
-    let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
-    unsafe {
-        let mut own = HANDLE::default();
-        OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_QUERY, &mut own)?;
-        let mut token = HANDLE::default();
-        let duplicated =
-            DuplicateTokenEx(own, TOKEN_ALL_ACCESS, None::<*const SECURITY_ATTRIBUTES>, SecurityIdentification, TokenPrimary, &mut token);
-        let _ = CloseHandle(own);
-        duplicated?;
-        let started = (|| {
-            SetTokenInformation(token, TokenSessionId, &session as *const u32 as *const _, size_of::<u32>() as u32)?;
-            let si = STARTUPINFOW { cb: size_of::<STARTUPINFOW>() as u32, lpDesktop: PWSTR(desktop.as_mut_ptr()), ..Default::default() };
-            let mut pi = PROCESS_INFORMATION::default();
-            CreateProcessAsUserW(
-                Some(token),
-                None,
-                Some(PWSTR(cmd.as_mut_ptr())),
-                None,
-                None,
-                false,
-                // No window on anyone's screen for a program with the computer's rights (S7 in the plan)
-                CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
-                None,
-                None,
-                &si,
-                &mut pi,
-            )?;
-            let _ = CloseHandle(pi.hThread);
-            Ok::<_, windows::core::Error>(Worker { handle: pi.hProcess, session, started: Instant::now() })
-        })();
-        let _ = CloseHandle(token);
-        match started {
-            Ok(w) => Ok(w),
-            Err(e) => bail!("{e}"),
-        }
-    }
+    Ok(Worker { process: service::Worker::start(session)?, session, started: Instant::now() })
 }
 
 #[cfg(test)]
@@ -437,12 +277,12 @@ mod tests {
         assert_eq!(why(None, None), Msg::new("term.not_running"));
 
         // A service that is there says what it is doing
-        let stopped = why(Some(ServiceState::Stopped), None);
+        let stopped = why(Some(State::Stopped), None);
         assert_eq!(stopped.code, "term.not_running_why");
         assert!(en().render(&stopped).contains("stopped"), "{}", en().render(&stopped));
 
         // And what it last said is the part that tells you why
-        let both = why(Some(ServiceState::Running), Some(Msg::new("ev.worker_failed").with("msg", "boom")));
+        let both = why(Some(State::Running), Some(Msg::new("ev.worker_failed").with("msg", "boom")));
         let text = en().render(&both);
         assert!(text.contains("boom"), "{text}");
         assert!(text.contains("running"), "{text}");

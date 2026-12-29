@@ -21,11 +21,11 @@ pub const PORT: u16 = if DEV { 8766 } else { 8765 };
 /// cloudflared, not the installed StrCu's, or it would read the other one's connection as its own.
 pub const METRICS: u16 = if DEV { 8093 } else { 8092 };
 
-/// Where 1.x kept settings, macros and the log: `%LOCALAPPDATA%\strcu`. It is read once, to copy them into
-/// the folder of 2.0 (see paths.rs). A development build looks for its own name, so it never picks up the
-/// settings of the installed StrCu.
-pub fn old_data_dir() -> std::path::PathBuf {
-    std::path::PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".into())).join(KEY.to_lowercase())
+/// Where 1.x kept settings, macros and the log, on the one system it ran on: `%LOCALAPPDATA%\strcu`. It is read
+/// once, to copy them into the folder of 2.0 (see paths.rs). A development build looks for its own name, so it
+/// never picks up the settings of the installed StrCu.
+pub fn old_data_dir() -> Option<std::path::PathBuf> {
+    crate::sys::folders::old_data(KEY)
 }
 
 #[cfg(test)]
@@ -42,7 +42,9 @@ mod tests {
             assert_eq!((NAME, PORT), ("StrCu", 8765));
         }
         // A development build never reads the installed StrCu's settings
-        assert!(old_data_dir().ends_with(KEY.to_lowercase()));
-        assert_eq!(old_data_dir().ends_with("strcu"), !DEV);
+        if let Some(old) = old_data_dir() {
+            assert!(old.ends_with(KEY.to_lowercase()));
+            assert_eq!(old.ends_with("strcu"), !DEV);
+        }
     }
 }

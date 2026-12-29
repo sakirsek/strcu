@@ -16,19 +16,9 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HLOCAL, LUID, LocalFree};
-use windows::Win32::Security::Authorization::{
-    ConvertStringSecurityDescriptorToSecurityDescriptorW, ConvertStringSidToSidW, GetNamedSecurityInfoW,
-    ProgressInvokeNever, SDDL_REVISION_1, SE_FILE_OBJECT, SetNamedSecurityInfoW, TREE_SEC_INFO_RESET,
-    TreeSetNamedSecurityInfoW,
-};
-use windows::Win32::Security::{
-    ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SE_PRIVILEGE_ENABLED,
-    SE_RESTORE_NAME, SE_TAKE_OWNERSHIP_NAME, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-};
-use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-use windows::core::{HSTRING, PCWSTR};
+
+use crate::sys::acl::{CLOSED, READABLE, owner_of, set_rule, tree};
+use crate::sys::token::{COMPUTER, TRUSTED};
 
 /// The files 1.x kept, settings first, so a half-finished copy still lets people sign in. `cloudflared` and
 /// `macro-shots` are folders.
@@ -37,7 +27,7 @@ const FROM_1X: [&str; 6] =
 
 /// `%ProgramData%\StrCu` (or `StrCuDev` in a development build).
 pub fn data_dir() -> PathBuf {
-    PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join(crate::brand::KEY)
+    crate::sys::folders::data(crate::brand::KEY)
 }
 
 /// What getting the folder ready came to, kept until the service has a log to write it in (svc.rs).
@@ -61,10 +51,8 @@ struct Closing<'a> {
     trusted: &'a [&'a str],
 }
 
-/// The accounts a settings folder may already belong to; an owner can open what they own whenever they like.
-const TRUSTED_OWNERS: [&str; 2] = [crate::ipc::SYSTEM, crate::ipc::ADMINS];
-
-const AS_COMPUTER: Closing = Closing { owner: crate::ipc::SYSTEM, rule: CLOSED, trusted: &TRUSTED_OWNERS };
+/// What owns the folder already may be `TRUSTED` only: an owner can open what they own whenever they like.
+const AS_COMPUTER: Closing = Closing { owner: COMPUTER, rule: CLOSED, trusted: TRUSTED };
 
 static PREPARED: OnceLock<Prepared> = OnceLock::new();
 
@@ -72,7 +60,7 @@ static PREPARED: OnceLock<Prepared> = OnceLock::new();
 /// anything goes in, and what 1.x left is copied over.
 pub fn prepare() -> Result<&'static Prepared> {
     let how = crate::ipc::as_system().then_some(AS_COMPUTER);
-    let done = prepare_in(&data_dir(), &crate::brand::old_data_dir(), how)?;
+    let done = prepare_in(&data_dir(), crate::brand::old_data_dir().as_deref(), how)?;
     Ok(PREPARED.get_or_init(|| done))
 }
 
@@ -92,22 +80,22 @@ pub fn ensure() -> Result<()> {
 }
 
 /// `how` is for the computer alone: closed by a person, the folder would shut this program out of its own
-/// settings. `old` is where 1.x kept things.
-fn prepare_in(dir: &Path, old: &Path, how: Option<Closing>) -> Result<Prepared> {
+/// settings. `old` is where 1.x kept things, where there was one.
+fn prepare_in(dir: &Path, old: Option<&Path>, how: Option<Closing>) -> Result<Prepared> {
     let Some(how) = how else {
         // Closed to us: the service set it up, and this is the folder as a user's program sees it
         if dir.exists() && std::fs::read_dir(dir).is_err() {
             return Ok(Prepared::default());
         }
         std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))?;
-        return Ok(Prepared { copied: migrate(old, dir)?, moved_aside: None });
+        return Ok(Prepared { copied: old.map_or(Ok(Vec::new()), |old| migrate(old, dir))?, moved_aside: None });
     };
     let moved_aside = take_over(dir, how)?;
     std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))?;
     // Closed before anything is written: a new folder in `%ProgramData%` inherits a rule that lets any user
     // write, and the settings must not sit in it even while they are copied
     set_tree(dir, how)?;
-    Ok(Prepared { copied: migrate(old, dir)?, moved_aside })
+    Ok(Prepared { copied: old.map_or(Ok(Vec::new()), |old| migrate(old, dir))?, moved_aside })
 }
 
 /// A folder already there: returns the name it was moved to, or None when it was ours. Taking it first is
@@ -138,16 +126,10 @@ fn free_name(dir: &Path) -> PathBuf {
     at
 }
 
-/// The system and administrators may do anything, everyone else nothing; `P` keeps the parent's rule out.
-const CLOSED: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
-
-/// The same, readable by everybody who uses this computer (`BU`); `P` so the folder's rule is not inherited.
-const READABLE: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FR;;;BU)";
-
 /// Lets anybody here read one file in the closed folder: the service's log handover (log.rs), the only place
 /// the window can read why the worker never came up. Nothing in it is secret.
 pub fn let_anyone_read(file: &Path) -> Result<()> {
-    set_dacl(file, READABLE)
+    set_rule(file, READABLE)
 }
 
 /// Writes a file whole or not at all (a new file beside it, onto the disk, then renamed into place): the
@@ -186,143 +168,6 @@ fn set_tree(dir: &Path, how: Closing) -> Result<()> {
         let_anyone_read(&note)?;
     }
     Ok(())
-}
-
-/// One rule over a whole tree, with an owner unless `owner` is None: writing an owner needs a right even the
-/// owner lacks, so None is how what we own is opened again.
-fn tree(dir: &Path, owner: Option<&str>, sddl: &str) -> Result<()> {
-    allow_taking_what_is_not_ours();
-    let (path, sddl) = (HSTRING::from(dir.as_os_str()), HSTRING::from(sddl));
-    let owner = owner.map(HSTRING::from);
-    unsafe {
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None)?;
-        let mut sid = PSID::default();
-        let mut what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-        let r = (|| {
-            if let Some(owner) = &owner {
-                ConvertStringSidToSidW(owner, &mut sid)?;
-                what |= OWNER_SECURITY_INFORMATION;
-            }
-            let mut dacl: *mut ACL = std::ptr::null_mut();
-            let mut present = Default::default();
-            let mut defaulted = Default::default();
-            windows::Win32::Security::GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted)?;
-            TreeSetNamedSecurityInfoW(
-                PCWSTR(path.as_ptr()),
-                SE_FILE_OBJECT,
-                what,
-                (!sid.is_invalid()).then_some(sid),
-                None,
-                Some(dacl),
-                None,
-                // What the children had of their own goes; what they have afterwards comes from the folder
-                TREE_SEC_INFO_RESET,
-                None,
-                ProgressInvokeNever,
-                None,
-            )
-            .ok()
-        })();
-        let _ = LocalFree(Some(HLOCAL(sd.0)));
-        if !sid.is_invalid() {
-            let _ = LocalFree(Some(HLOCAL(sid.0)));
-        }
-        r.with_context(|| format!("{}", dir.display()))?;
-    }
-    Ok(())
-}
-
-/// Turns on the rights to take somebody else's folder and write an owner that is not us. The computer has
-/// both; a person has neither, and the taking fails where it should.
-fn allow_taking_what_is_not_ours() {
-    unsafe {
-        let mut token = HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token).is_err() {
-            return;
-        }
-        for name in [SE_TAKE_OWNERSHIP_NAME, SE_RESTORE_NAME] {
-            let mut luid = LUID::default();
-            if LookupPrivilegeValueW(None, name, &mut luid).is_err() {
-                continue;
-            }
-            let want = TOKEN_PRIVILEGES {
-                PrivilegeCount: 1,
-                Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
-            };
-            let _ = AdjustTokenPrivileges(token, false, Some(&want), 0, None, None);
-        }
-        let _ = CloseHandle(token);
-    }
-}
-
-/// Who a file or folder belongs to, as an SID string ("S-1-5-18" for the computer itself).
-fn owner_of(path: &Path) -> Result<String> {
-    let name = HSTRING::from(path.as_os_str());
-    unsafe {
-        let mut owner = PSID::default();
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        GetNamedSecurityInfoW(PCWSTR(name.as_ptr()), SE_FILE_OBJECT, OWNER_SECURITY_INFORMATION, Some(&mut owner), None, None, None, &mut sd)
-            .ok()
-            .with_context(|| format!("{}", path.display()))?;
-        let who = crate::sys::token::sid_string(owner);
-        let _ = LocalFree(Some(HLOCAL(sd.0)));
-        who.with_context(|| format!("who {} belongs to", path.display()))
-    }
-}
-
-/// Replaces whatever a file or folder inherited from `%ProgramData%` with `sddl`.
-fn set_dacl(dir: &Path, sddl: &str) -> Result<()> {
-    let sddl = HSTRING::from(sddl);
-    let mut sd = PSECURITY_DESCRIPTOR::default();
-    let path = HSTRING::from(dir.as_os_str());
-    unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(&sddl, SDDL_REVISION_1, &mut sd, None)?;
-        let mut dacl: *mut ACL = std::ptr::null_mut();
-        let mut present = Default::default();
-        let mut defaulted = Default::default();
-        let r = windows::Win32::Security::GetSecurityDescriptorDacl(sd, &mut present, &mut dacl, &mut defaulted)
-            .and_then(|()| {
-                SetNamedSecurityInfoW(
-                    PCWSTR(path.as_ptr()),
-                    SE_FILE_OBJECT,
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    None,
-                    None,
-                    Some(dacl),
-                    None,
-                )
-                .ok()
-            });
-        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(sd.0)));
-        r.with_context(|| format!("{}", dir.display()))?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-/// The rule on a file or folder now, as SDDL: "D:PAI(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)". Tests check this
-/// rather than whether they can read the folder, which differs for an administrator (the build server).
-pub(crate) fn dacl_of(path: &Path) -> Result<String> {
-    use windows::Win32::Security::Authorization::{
-        ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
-    };
-    use windows::core::PWSTR;
-
-    let name = HSTRING::from(path.as_os_str());
-    unsafe {
-        let mut sd = PSECURITY_DESCRIPTOR::default();
-        GetNamedSecurityInfoW(PCWSTR(name.as_ptr()), SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, None, None, None, None, &mut sd)
-            .ok()
-            .with_context(|| format!("{}", path.display()))?;
-        let mut text = PWSTR::null();
-        let r = ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &mut text, None);
-        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(sd.0)));
-        r?;
-        let out = text.to_string()?;
-        let _ = windows::Win32::Foundation::LocalFree(Some(windows::Win32::Foundation::HLOCAL(text.0.cast())));
-        Ok(out)
-    }
 }
 
 /// Copies what 1.x left in `old` into `new` without overwriting anything, so a second start changes nothing.
@@ -370,7 +215,7 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn temp(name: &str) -> PathBuf {
+    pub(super) fn temp(name: &str) -> PathBuf {
         let d = std::env::temp_dir().join(format!("strcu-test-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
@@ -404,153 +249,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// The tests run as a person, who can neither give things to the computer nor turn on `set_tree`'s rights,
-    /// so they are the computer with their own name in its place; B11 tries the real one on a service.
-    fn as_me<'a>(trusted: &'a [&'a str]) -> Closing<'a> {
-        Closing { owner: me(), rule: CLOSED, trusted }
-    }
-
-    /// This test's own account, which it may hand things to.
-    fn me() -> &'static str {
-        static ME: OnceLock<String> = OnceLock::new();
-        ME.get_or_init(|| crate::sys::token::own_sid().expect("this process has an account"))
-    }
-
-    /// The rule with this account in it too, so the test may move the folder as the computer would.
-    fn mine_too() -> &'static str {
-        static RULE: OnceLock<String> = OnceLock::new();
-        RULE.get_or_init(|| format!("{CLOSED}(A;OICI;FA;;;{})", me()))
-    }
-
-    /// Opens a folder closed to the test again, so it can clear up (the rule only; the owner is ours already).
-    fn open_again(dir: &Path) {
-        tree(dir, None, "D:P(A;OICI;FA;;;WD)").expect("what we own is ours to open again");
-    }
-
     #[test]
     fn the_settings_folder_is_not_the_one_the_user_can_write() {
         let dir = data_dir();
         assert!(dir.ends_with(crate::brand::KEY));
-        assert_ne!(dir, crate::brand::old_data_dir());
-    }
-
-    #[test]
-    fn only_the_computer_closes_the_folder() {
-        // As a person: the folder stays ours to write, or StrCu could not keep its own settings
-        let (mine, nothing) = (temp("mine"), temp("no-1x"));
-        assert!(prepare_in(&mine, &nothing, None).unwrap().copied.is_empty());
-        std::fs::write(mine.join("config.json"), "{}").unwrap();
-        assert!(std::fs::read_dir(&mine).is_ok());
-        std::fs::remove_dir_all(&mine).unwrap();
-
-        // As the computer: the system and the administrators, and nobody else at all
-        let theirs = temp("theirs");
-        let done = prepare_in(&theirs, &nothing, Some(as_me(&[]))).unwrap();
-        assert_eq!(done.moved_aside, None, "there was no folder there to move");
-        let rule = dacl_of(&theirs).unwrap();
-        assert!(rule.starts_with("D:P"), "what the parent folder allows must not reach in: {rule}");
-        assert!(rule.contains("(A;OICI;FA;;;SY)"), "the system may do anything: {rule}");
-        assert!(rule.contains("(A;OICI;FA;;;BA)"), "so may the administrators: {rule}");
-        assert_eq!(rule.matches('(').count(), 2, "and there is nobody else in there: {rule}");
-        assert_eq!(owner_of(&theirs).unwrap(), me(), "and it belongs to whoever closed it");
-        open_again(&theirs);
-        std::fs::remove_dir_all(&theirs).unwrap();
-    }
-
-    #[test]
-    fn the_folder_is_taken_over_whole() {
-        // A folder with something of its own in it: a file anybody may write, in a folder of its own
-        let (dir, nothing) = (temp("tree"), temp("no-1x"));
-        let (inside, file) = (dir.join("cloudflared"), dir.join("cloudflared").join("theirs.txt"));
-        std::fs::create_dir_all(&inside).unwrap();
-        std::fs::write(&file, "x").unwrap();
-        set_dacl(&inside, "D:P(A;OICI;FA;;;WD)").unwrap();
-        set_dacl(&file, "D:P(A;;FA;;;WD)").unwrap();
-
-        // Whoever Windows wrote down as its maker (this account here, the administrators on a build server),
-        // so it counts as ours and is taken over where it is
-        let owner = owner_of(&dir).unwrap();
-        let ours: [&str; 1] = [&owner];
-        let how = Closing { owner: me(), rule: mine_too(), trusted: &ours };
-        prepare_in(&dir, &nothing, Some(how)).unwrap();
-
-        // Nothing inside keeps a rule of whoever left it there, all the way down
-        for p in [&dir, &inside, &file] {
-            let rule = dacl_of(p).unwrap();
-            assert!(!rule.contains(";WD)"), "{}: everybody is still in there: {rule}", p.display());
-            assert!(rule.contains("FA;;;SY") && rule.contains("FA;;;BA"), "{}: {rule}", p.display());
-            assert_eq!(owner_of(p).unwrap(), me(), "{} belongs to somebody else", p.display());
-        }
-        // And what was in it is still in it: this folder was ours, so nothing was moved out of the way
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
-
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn what_the_computer_itself_hands_the_folder_to() {
-        // The tests above stand in their own name for the computer's, so the real one is pinned here
-        assert_eq!(AS_COMPUTER.owner, crate::ipc::SYSTEM);
-        assert_eq!(AS_COMPUTER.rule, CLOSED);
-        assert_eq!(AS_COMPUTER.trusted, [crate::ipc::SYSTEM, crate::ipc::ADMINS]);
-        // Nobody but those two is in the rule, and it keeps the parent folder's own out
-        assert!(CLOSED.starts_with("D:P"));
-        assert_eq!(CLOSED.matches('(').count(), 2, "{CLOSED}");
-    }
-
-    #[test]
-    fn a_folder_somebody_else_made_is_moved_out_of_the_way() {
-        // Anybody may make a folder in %ProgramData% and own it; here that is this test, not a trusted owner
-        let (dir, nothing) = (temp("squatted"), temp("no-1x"));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("planted.txt"), "not ours").unwrap();
-
-        let how = Closing { owner: me(), rule: mine_too(), trusted: &[] };
-        let done = prepare_in(&dir, &nothing, Some(how)).unwrap();
-
-        let moved = done.moved_aside.expect("a folder we did not make is moved out of the way");
-        assert!(moved.starts_with("strcu-test-squatted-"), "{moved}");
-        assert!(moved.contains(".untrusted-"), "{moved}");
-        let aside = dir.parent().unwrap().join(&moved);
-        // What was in it is kept where it can be looked at, and none of it is in the new folder
-        assert_eq!(std::fs::read_to_string(aside.join("planted.txt")).unwrap(), "not ours");
-        assert!(!dir.join("planted.txt").exists(), "the new folder starts out empty");
-        let rule = dacl_of(&dir).unwrap();
-        assert!(rule.starts_with("D:P") && rule.contains("FA;;;SY"), "and closed, like any other: {rule}");
-
-        std::fs::remove_dir_all(&dir).unwrap();
-        std::fs::remove_dir_all(&aside).unwrap();
-    }
-
-    #[test]
-    fn one_file_in_the_closed_folder_is_left_open_to_read() {
-        // The two files first, while the folder is still open, because closing it shuts this test out too
-        let (dir, nothing) = (temp("open-one"), temp("no-1x"));
-        prepare_in(&dir, &nothing, None).unwrap();
-        let (note, settings) = (dir.join("service.log"), dir.join("config.json"));
-        let line = "a line the window has to be able to read";
-        std::fs::write(&note, line).unwrap();
-        std::fs::write(&settings, "{}").unwrap();
-
-        // Then the computer takes the folder, which closes what is in it as well
-        set_dacl(&dir, CLOSED).unwrap();
-        for f in [&note, &settings] {
-            let rule = dacl_of(f).unwrap();
-            assert!(!rule.contains(";BU)"), "it starts out as closed as the folder: {rule}");
-        }
-
-        // The handover file alone is opened for reading, and the settings beside it are not
-        let_anyone_read(&note).unwrap();
-        let opened = dacl_of(&note).unwrap();
-        assert!(opened.contains("(A;;FR;;;BU)"), "everybody who uses this computer may read it: {opened}");
-        assert!(!opened.contains("FA;;;BU"), "reading only: {opened}");
-        assert!(opened.contains("(A;;FA;;;SY)") && opened.contains("(A;;FA;;;BA)"), "{opened}");
-        assert!(!dacl_of(&settings).unwrap().contains(";BU)"), "the settings are still the computer's own");
-        // It is readable here as well, since this is the file the window has to be able to read
-        assert_eq!(std::fs::read_to_string(&note).unwrap(), line);
-
-        set_dacl(&dir, "D:P(A;OICI;FA;;;WD)").unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(Some(dir), crate::brand::old_data_dir());
     }
 
     #[test]
@@ -585,5 +288,156 @@ mod tests {
         std::fs::create_dir_all(&new).unwrap();
         assert!(migrate(&old, &new).unwrap().is_empty());
         let _ = std::fs::remove_dir_all(&new);
+    }
+}
+
+/// The rules a closed folder ends up with, as Windows writes them.
+#[cfg(all(test, windows))]
+mod closed {
+    use super::tests::temp;
+    use super::*;
+    use crate::sys::acl::rule_of;
+    use crate::sys::token::{ADMINS, SYSTEM};
+
+    /// The tests run as a person, who can neither give things to the computer nor turn on `set_tree`'s rights,
+    /// so they are the computer with their own name in its place; B11 tries the real one on a service.
+    fn as_me<'a>(trusted: &'a [&'a str]) -> Closing<'a> {
+        Closing { owner: me(), rule: CLOSED, trusted }
+    }
+
+    /// This test's own account, which it may hand things to.
+    fn me() -> &'static str {
+        static ME: OnceLock<String> = OnceLock::new();
+        ME.get_or_init(|| crate::sys::token::own_sid().expect("this process has an account"))
+    }
+
+    /// The rule with this account in it too, so the test may move the folder as the computer would.
+    fn mine_too() -> &'static str {
+        static RULE: OnceLock<String> = OnceLock::new();
+        RULE.get_or_init(|| format!("{CLOSED}(A;OICI;FA;;;{})", me()))
+    }
+
+    /// Opens a folder closed to the test again, so it can clear up (the rule only; the owner is ours already).
+    fn open_again(dir: &Path) {
+        tree(dir, None, "D:P(A;OICI;FA;;;WD)").expect("what we own is ours to open again");
+    }
+
+    #[test]
+    fn only_the_computer_closes_the_folder() {
+        // As a person: the folder stays ours to write, or StrCu could not keep its own settings
+        let (mine, nothing) = (temp("mine"), temp("no-1x"));
+        assert!(prepare_in(&mine, Some(&nothing), None).unwrap().copied.is_empty());
+        std::fs::write(mine.join("config.json"), "{}").unwrap();
+        assert!(std::fs::read_dir(&mine).is_ok());
+        std::fs::remove_dir_all(&mine).unwrap();
+
+        // As the computer: the system and the administrators, and nobody else at all
+        let theirs = temp("theirs");
+        let done = prepare_in(&theirs, Some(&nothing), Some(as_me(&[]))).unwrap();
+        assert_eq!(done.moved_aside, None, "there was no folder there to move");
+        let rule = rule_of(&theirs).unwrap();
+        assert!(rule.starts_with("D:P"), "what the parent folder allows must not reach in: {rule}");
+        assert!(rule.contains("(A;OICI;FA;;;SY)"), "the system may do anything: {rule}");
+        assert!(rule.contains("(A;OICI;FA;;;BA)"), "so may the administrators: {rule}");
+        assert_eq!(rule.matches('(').count(), 2, "and there is nobody else in there: {rule}");
+        assert_eq!(owner_of(&theirs).unwrap(), me(), "and it belongs to whoever closed it");
+        open_again(&theirs);
+        std::fs::remove_dir_all(&theirs).unwrap();
+    }
+
+    #[test]
+    fn the_folder_is_taken_over_whole() {
+        // A folder with something of its own in it: a file anybody may write, in a folder of its own
+        let (dir, nothing) = (temp("tree"), temp("no-1x"));
+        let (inside, file) = (dir.join("cloudflared"), dir.join("cloudflared").join("theirs.txt"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        set_rule(&inside, "D:P(A;OICI;FA;;;WD)").unwrap();
+        set_rule(&file, "D:P(A;;FA;;;WD)").unwrap();
+
+        // Whoever Windows wrote down as its maker (this account here, the administrators on a build server),
+        // so it counts as ours and is taken over where it is
+        let owner = owner_of(&dir).unwrap();
+        let ours: [&str; 1] = [&owner];
+        let how = Closing { owner: me(), rule: mine_too(), trusted: &ours };
+        prepare_in(&dir, Some(&nothing), Some(how)).unwrap();
+
+        // Nothing inside keeps a rule of whoever left it there, all the way down
+        for p in [&dir, &inside, &file] {
+            let rule = rule_of(p).unwrap();
+            assert!(!rule.contains(";WD)"), "{}: everybody is still in there: {rule}", p.display());
+            assert!(rule.contains("FA;;;SY") && rule.contains("FA;;;BA"), "{}: {rule}", p.display());
+            assert_eq!(owner_of(p).unwrap(), me(), "{} belongs to somebody else", p.display());
+        }
+        // And what was in it is still in it: this folder was ours, so nothing was moved out of the way
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_the_computer_itself_hands_the_folder_to() {
+        // The tests above stand in their own name for the computer's, so the real one is pinned here
+        assert_eq!(AS_COMPUTER.owner, SYSTEM);
+        assert_eq!(AS_COMPUTER.rule, CLOSED);
+        assert_eq!(AS_COMPUTER.trusted, [SYSTEM, ADMINS]);
+        // Nobody but those two is in the rule, and it keeps the parent folder's own out
+        assert!(CLOSED.starts_with("D:P"));
+        assert_eq!(CLOSED.matches('(').count(), 2, "{CLOSED}");
+    }
+
+    #[test]
+    fn a_folder_somebody_else_made_is_moved_out_of_the_way() {
+        // Anybody may make a folder in %ProgramData% and own it; here that is this test, not a trusted owner
+        let (dir, nothing) = (temp("squatted"), temp("no-1x"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("planted.txt"), "not ours").unwrap();
+
+        let how = Closing { owner: me(), rule: mine_too(), trusted: &[] };
+        let done = prepare_in(&dir, Some(&nothing), Some(how)).unwrap();
+
+        let moved = done.moved_aside.expect("a folder we did not make is moved out of the way");
+        assert!(moved.starts_with("strcu-test-squatted-"), "{moved}");
+        assert!(moved.contains(".untrusted-"), "{moved}");
+        let aside = dir.parent().unwrap().join(&moved);
+        // What was in it is kept where it can be looked at, and none of it is in the new folder
+        assert_eq!(std::fs::read_to_string(aside.join("planted.txt")).unwrap(), "not ours");
+        assert!(!dir.join("planted.txt").exists(), "the new folder starts out empty");
+        let rule = rule_of(&dir).unwrap();
+        assert!(rule.starts_with("D:P") && rule.contains("FA;;;SY"), "and closed, like any other: {rule}");
+
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&aside).unwrap();
+    }
+
+    #[test]
+    fn one_file_in_the_closed_folder_is_left_open_to_read() {
+        // The two files first, while the folder is still open, because closing it shuts this test out too
+        let (dir, nothing) = (temp("open-one"), temp("no-1x"));
+        prepare_in(&dir, Some(&nothing), None).unwrap();
+        let (note, settings) = (dir.join("service.log"), dir.join("config.json"));
+        let line = "a line the window has to be able to read";
+        std::fs::write(&note, line).unwrap();
+        std::fs::write(&settings, "{}").unwrap();
+
+        // Then the computer takes the folder, which closes what is in it as well
+        set_rule(&dir, CLOSED).unwrap();
+        for f in [&note, &settings] {
+            let rule = rule_of(f).unwrap();
+            assert!(!rule.contains(";BU)"), "it starts out as closed as the folder: {rule}");
+        }
+
+        // The handover file alone is opened for reading, and the settings beside it are not
+        let_anyone_read(&note).unwrap();
+        let opened = rule_of(&note).unwrap();
+        assert!(opened.contains("(A;;FR;;;BU)"), "everybody who uses this computer may read it: {opened}");
+        assert!(!opened.contains("FA;;;BU"), "reading only: {opened}");
+        assert!(opened.contains("(A;;FA;;;SY)") && opened.contains("(A;;FA;;;BA)"), "{opened}");
+        assert!(!rule_of(&settings).unwrap().contains(";BU)"), "the settings are still the computer's own");
+        // It is readable here as well, since this is the file the window has to be able to read
+        assert_eq!(std::fs::read_to_string(&note).unwrap(), line);
+
+        set_rule(&dir, "D:P(A;OICI;FA;;;WD)").unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

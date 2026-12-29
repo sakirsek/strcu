@@ -41,8 +41,8 @@ pub struct Minute {
 
 impl Minute {
     pub fn now() -> Minute {
-        let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-        Minute { y: t.wYear.into(), mo: t.wMonth.into(), d: t.wDay.into(), h: t.wHour.into(), mi: t.wMinute.into() }
+        let t = crate::sys::clock::local();
+        Minute { y: t.y, mo: t.mo, d: t.d, h: t.h, mi: t.mi }
     }
 
     /// "YYYY-MM-DD HH:MM": sorts like the time itself.

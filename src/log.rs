@@ -213,8 +213,8 @@ fn handed_over_in(dir: &Path) -> Vec<LogEntry> {
 
 /// The computer's local time, "YYYY-MM-DD HH:MM:SS".
 pub fn local_time() -> String {
-    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond)
+    let t = crate::sys::clock::local();
+    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", t.y, t.mo, t.d, t.h, t.mi, t.s)
 }
 
 #[cfg(test)]
@@ -266,7 +266,7 @@ mod tests {
         std::fs::write(&path, vec![b'x'; HANDOVER_MAX as usize + 1]).unwrap();
         hand_over(&dir, &entry("now"), true);
         // Started over with the one line, and open to everybody again, as the first file was
-        let dacl = crate::paths::dacl_of(&path).unwrap();
+        let dacl = crate::sys::acl::rule_of(&path).unwrap();
         assert!(dacl.contains("(A;;FR;;;BU)"), "{dacl}");
         assert_eq!(handed_over_in(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);

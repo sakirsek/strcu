@@ -14,19 +14,16 @@
 //!
 //! What it trusts is what the install line trusts: the release on GitHub and the SHA-256 published with it.
 
-use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
 
 use crate::i18n::{self, Msg};
 use crate::log::ActionLog;
+use crate::sys::installer::{self, alive};
 use crate::{brand, config, download};
 
 /// Where releases are looked for. A development build asks a server on this computer that stands in for
@@ -210,42 +207,6 @@ struct Pending {
     pid: u32,
 }
 
-/// The installer's administrator half, run as a program of its own: not tied to this StrCu (sys/proc.rs), which
-/// it is about to stop. No window, as nothing with the computer's rights shows one (S7 in the plan).
-fn run_installer(dir: &Path) -> Result<Child> {
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let windows = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-    let ps = Path::new(&windows).join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-    let errors = std::fs::File::create(dir.join(ERRORS)).context(Msg::new("err.update_start"))?;
-    Command::new(ps)
-        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(dir.join(SCRIPT))
-        .arg("-SystemOnly")
-        .arg("-From")
-        .arg(dir)
-        .arg("-LogTo")
-        .arg(dir.join(SAID))
-        // Not the program folder, which the installer replaces
-        .current_dir(&windows)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(errors)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .context(Msg::new("err.update_start"))
-}
-
-/// Is that process still running?
-fn alive(pid: u32) -> bool {
-    unsafe {
-        let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else { return false };
-        let mut code = 0u32;
-        let running = GetExitCodeProcess(h, &mut code).is_ok() && code == STILL_ACTIVE.0 as u32;
-        let _ = CloseHandle(h);
-        running
-    }
-}
-
 /// The last look for a newer release: when it was, and why it failed if it did.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Looked {
@@ -336,7 +297,7 @@ impl Releases {
             bail!(Msg::new("err.update_script"));
         }
         *self.doing.lock().unwrap() = Doing::Installing { version: r.version.clone() };
-        let mut installer = run_installer(&dir)?;
+        let mut installer = installer::run(&dir, SCRIPT, SAID, ERRORS)?;
         let pending = Pending { from: RUNNING.into(), to: r.version.clone(), pid: installer.id() };
         crate::paths::write_atomic(&dir.join(PENDING), serde_json::to_string(&pending)?.as_bytes())?;
         let ended = tokio::task::spawn_blocking(move || installer.wait()).await??;
@@ -530,7 +491,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("strcu-release-errors-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(SCRIPT), "$ErrorActionPreference = 'Stop'\r\n$x = Join-Path '' 'StrCu.lnk'\r\n").unwrap();
-        let ended = run_installer(&dir).unwrap().wait().unwrap();
+        let ended = installer::run(&dir, SCRIPT, SAID, ERRORS).unwrap().wait().unwrap();
         assert!(!ended.success());
         let why = why_it_failed(&dir).unwrap();
         assert!(why.contains("Join-Path"), "{why}");
@@ -582,15 +543,5 @@ mod tests {
         assert!(first.stands(Duration::from_secs(59)) && !first.stands(Duration::from_secs(60)));
         let failed = releases.note(Err(Msg::new("err.update_limit").into()), &log);
         assert!(failed.stands(Duration::from_secs(9)) && !failed.stands(Duration::from_secs(10)));
-    }
-
-    #[test]
-    fn a_process_that_has_ended_is_not_alive() {
-        assert!(alive(std::process::id()));
-        let mut child = Command::new(r"C:\Windows\System32\hostname.exe").stdout(Stdio::null()).spawn().unwrap();
-        let pid = child.id();
-        child.wait().unwrap();
-        drop(child);
-        assert!(!alive(pid));
     }
 }

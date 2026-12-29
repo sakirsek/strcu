@@ -22,20 +22,16 @@ use crate::passkey::Passkey;
 
 mod pipe;
 
-pub use pipe::{Asked, Asks, Link, as_system};
+pub use crate::sys::token::as_computer as as_system;
+pub use pipe::{Asked, Asks, Link};
 
 /// The protocol both ends must speak. Raise it when an `Ask` or `Answer` changes in a way an older window
 /// would read wrongly; a new ask an older window never sends does not need it.
 pub const VERSION: u32 = 6;
 
-/// The system account, which is what StrCu runs as once it is a service.
-pub(crate) const SYSTEM: &str = "S-1-5-18";
-/// The administrators: what a service makes comes out owned by this group rather than by the system.
-pub(crate) const ADMINS: &str = "S-1-5-32-544";
-
 /// `\\.\pipe\StrCu`, or `StrCuDev` in a development build, so the two never meet.
 pub fn path() -> String {
-    format!(r"\\.\pipe\{}", crate::brand::KEY)
+    crate::sys::pipe::place(crate::brand::KEY)
 }
 
 // ---------- what can be asked ----------
