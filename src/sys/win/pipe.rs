@@ -33,9 +33,9 @@ const BUFFER: u32 = 64 * 1024;
 /// How long the window waits while another client is being taken on.
 const BUSY_WAIT: Duration = Duration::from_secs(3);
 
-/// `\.\pipe\<name>`.
+/// `\\.\pipe\<name>`.
 pub fn place(name: &str) -> String {
-    format!(r"\.\pipe\{name}")
+    format!(r"\\.\pipe\{name}")
 }
 
 /// One end of a connection, held as a file and closed when dropped.
