@@ -5,6 +5,9 @@
 //! of plural forms (`{"one": ..., "other": ...}`) chosen by the `n` argument. Keys a language lacks fall back
 //! to English.
 //!
+//! What has to be said another way on Linux has a second key beside the first ("err.no_user@linux"). It takes
+//! the first one's place there when the files are read, so nothing else has to know.
+//!
 //! The server sends the panel no finished sentences: log entries and errors are `Msg` values (a key plus
 //! arguments) that the panel and the terminal each render in their own language.
 
@@ -27,13 +30,28 @@ static LANGS: LazyLock<Vec<Lang>> = LazyLock::new(|| {
     FILES
         .iter()
         .map(|&(code, src)| {
-            let dict: Map<String, Value> =
-                serde_json::from_str(src).unwrap_or_else(|e| panic!("lang/{code}.json: {e}"));
+            let dict = for_this_system(read(code, src));
             let name = dict.get("_name").and_then(Value::as_str).unwrap_or(code).to_string();
             Lang { code, name, dict }
         })
         .collect()
 });
+
+fn read(code: &str, src: &str) -> Map<String, Value> {
+    serde_json::from_str(src).unwrap_or_else(|e| panic!("lang/{code}.json: {e}"))
+}
+
+/// What marks a key as Linux's own wording.
+const ON_LINUX: &str = "@linux";
+
+/// A file's texts with the ones for this system in place, and none for another.
+fn for_this_system(file: Map<String, Value>) -> Map<String, Value> {
+    let (own, mut dict): (Map<_, _>, Map<_, _>) = file.into_iter().partition(|(k, _)| k.ends_with(ON_LINUX));
+    if cfg!(target_os = "linux") {
+        dict.extend(own.into_iter().map(|(k, v)| (k.trim_end_matches(ON_LINUX).to_string(), v)));
+    }
+    dict
+}
 
 pub fn all() -> &'static [Lang] {
     &LANGS
@@ -450,6 +468,27 @@ mod tests {
                 assert!(mine.is_subset(&theirs), "{}: {k} uses {mine:?}, English has {theirs:?}", l.code);
             }
         }
+    }
+
+    /// What is said another way on Linux is said so in every language, for a text there is, with nothing in it
+    /// that text does not have.
+    #[test]
+    fn what_linux_says_its_own_way() {
+        let files: Vec<_> = FILES.iter().map(|&(code, src)| (code, read(code, src))).collect();
+        let own = |f: &Map<String, Value>| f.keys().filter(|k| k.contains('@')).cloned().collect::<BTreeSet<_>>();
+        let english = &files.iter().find(|(code, _)| *code == "en").unwrap().1;
+        assert!(!own(english).is_empty());
+        for (code, file) in &files {
+            assert_eq!(own(file), own(english), "{code}");
+            for key in own(file) {
+                let plain = key.strip_suffix(ON_LINUX).unwrap_or_else(|| panic!("{code}: {key}"));
+                let theirs = placeholders(english.get(plain).unwrap_or_else(|| panic!("{plain} is not a text")));
+                assert!(placeholders(&file[&key]).is_subset(&theirs), "{code}: {key}");
+                assert_ne!(file[&key], file[plain], "{code}: {key} says the same");
+            }
+        }
+        let shown = en().t("err.cloudflared_missing");
+        assert_eq!(shown.contains("strcu tunnel install"), cfg!(windows), "{shown}");
     }
 
     /// Quoted strings in source code that look like a key of one of the files' sections ("err.focus_failed").
