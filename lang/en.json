@@ -726,7 +726,7 @@
   "err.data_dir": "Could not prepare StrCu's folder",
   "err.config_write": "Could not write config.json",
   "err.cloudflared_missing": "cloudflared is not installed: `strcu tunnel install`",
-  "err.cloudflared_missing@linux": "cloudflared is not installed. Install it from your system's packages; on Arch: sudo pacman -S cloudflared",
+  "err.cloudflared_missing@linux": "cloudflared is not installed. Install it from your system's packages (on Arch: sudo pacman -S cloudflared) or from Cloudflare's, at pkg.cloudflare.com",
   "err.no_tunnel_token": "No tunnel token: `strcu tunnel token`",
   "err.cloudflared_start": "Could not start cloudflared",
   "err.cloudflared_check": "{path} is not the cloudflared StrCu checks for, so it was not started",

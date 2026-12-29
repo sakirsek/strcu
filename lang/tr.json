@@ -681,7 +681,7 @@
   "err.data_dir": "StrCu klasörü hazırlanamadı",
   "err.config_write": "config.json yazılamadı",
   "err.cloudflared_missing": "cloudflared kurulu değil: `strcu tunnel install`",
-  "err.cloudflared_missing@linux": "cloudflared kurulu değil. Sisteminin paketlerinden kur; Arch'ta: sudo pacman -S cloudflared",
+  "err.cloudflared_missing@linux": "cloudflared kurulu değil. Sisteminin paketlerinden (Arch'ta: sudo pacman -S cloudflared) ya da pkg.cloudflare.com adresinden kur",
   "err.no_tunnel_token": "Tünel jetonu yok: `strcu tunnel token`",
   "err.cloudflared_start": "cloudflared başlatılamadı",
   "err.cloudflared_check": "{path}, StrCu'nun beklediği cloudflared değil; bu yüzden başlatılmadı",

@@ -1,6 +1,6 @@
 # Security
 
-StrCu runs with the computer's rights and can type on its lock screen, so a hole in it matters. If you find one,
+StrCu runs with the computer's rights and can type on its lock screen and its sign-in screen, so a hole in it matters. If you find one,
 please report it privately: **Security → Report a vulnerability** on
 [this repository](https://github.com/sakirsek/strcu/security/advisories/new). Please do not open a public issue for it.
 
