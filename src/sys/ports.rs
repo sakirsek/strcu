@@ -7,6 +7,7 @@ pub use super::os::ports::*;
 pub enum Kept {
     /// Excluded already: by an earlier start, or by an administrator
     Already,
-    /// Excluded now
+    /// Excluded now; Linux does not hand out ports this low, so there is nothing to exclude there
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     Now,
 }

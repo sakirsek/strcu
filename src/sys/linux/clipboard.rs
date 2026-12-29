@@ -21,6 +21,8 @@ use wayland_protocols::ext::data_control::v1::client::{
     ext_data_control_source_v1::{self, ExtDataControlSourceV1},
 };
 
+use crate::i18n::Msg;
+
 /// How long KWin, or the program that has the text, may take.
 const ANSWER: Duration = Duration::from_secs(3);
 /// More text than this is not taken over.
@@ -124,7 +126,7 @@ impl Clip {
             let read = reader.take(MAX).read_to_end(&mut out);
             let _ = tx.send(read.map(|_| out));
         });
-        let read = rx.recv_timeout(ANSWER).context("the program the text was copied in does not answer")?;
+        let read = rx.recv_timeout(ANSWER).map_err(|_| Msg::new("err.clip_busy"))?;
         Ok(Some(read?))
     }
 

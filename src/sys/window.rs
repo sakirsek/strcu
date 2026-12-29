@@ -16,8 +16,9 @@ pub struct WindowInfo {
     /// The name the user knows: the exe's description ("Microsoft Excel"), the title for a Store app.
     /// Filled only by `list()`.
     pub app: String,
-    /// The process's exe path (for the icon); not sent to the panel.
+    /// The process's exe path (for the icon, which on Linux goes by the class); not sent to the panel.
     #[serde(skip)]
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub path: String,
     pub rect: Rect,
     pub minimized: bool,

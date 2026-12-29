@@ -37,7 +37,6 @@ pub mod role {
     pub const LIST: u32 = 31;
     pub const LIST_ITEM: u32 = 32;
     pub const PANEL: u32 = 39;
-    pub const PUSH_BUTTON: u32 = 43;
     pub const TEXT: u32 = 61;
     pub const ENTRY: u32 = 79;
     pub const DOCUMENT_WEB: u32 = 95;
@@ -168,11 +167,6 @@ async fn soon() -> bool {
         async_io::Timer::after(Duration::from_millis(200)).await;
     }
     fresh
-}
-
-/// `into` for everything there is.
-pub fn all(_: &Node, _: &Fit) -> bool {
-    true
 }
 
 impl Bus {

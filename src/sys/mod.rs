@@ -3,9 +3,6 @@
 //! What is the same everywhere is in this folder; `os` is the part for the system StrCu is built for (`win/` or
 //! `linux/`), and both offer the same functions under the same names.
 
-// Until the parts that say `not_yet` on Linux are written, some of what is shared is only used on Windows
-#![cfg_attr(target_os = "linux", allow(dead_code))]
-
 #[cfg(windows)]
 #[path = "win/mod.rs"]
 mod os;
