@@ -33,7 +33,7 @@ pub(super) struct FocusReq {
 }
 
 pub(super) async fn focus(State(st): State<AppState>, Json(r): Json<FocusReq>) -> ApiResult<Json<Value>> {
-    let title = window::info(window::hwnd(r.hwnd)).title;
+    let title = window::info(r.hwnd).title;
     let verb = Msg::new(if r.maximize { "ev.maximized" } else { "ev.front" });
     let desc = if title.is_empty() { verb } else { Msg::new("ev.titled").with("action", verb).with("title", short(&title)) };
     st.macros.interrupt();

@@ -4,7 +4,7 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::HSTRING;
 
-use super::window;
+use crate::sys::window;
 
 /// Held until StrCu exits; Windows releases it then, even after a crash.
 #[must_use]

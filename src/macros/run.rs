@@ -837,7 +837,7 @@ fn locate(ctx: &mut Ctx, t: &Target, focus: bool) -> anyhow::Result<Found> {
     };
     if focus && !app.taskbar && !w.foreground {
         window::focus(w.hwnd)?;
-        w = window::info(window::hwnd(w.hwnd));
+        w = window::info(w.hwnd);
     }
     let want = match t.rel {
         Some((rx, ry)) => (w.rect.x + rx, w.rect.y + ry),
