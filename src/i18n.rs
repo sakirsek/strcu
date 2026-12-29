@@ -551,7 +551,7 @@ mod tests {
         assert_eq!(en.render(&nested), "Brought to front: Notepad");
         assert_eq!(tr.render(&nested), "Öne getirildi: Notepad");
         assert_eq!(en.render(&Msg::new("ev.key").with("combo", "ctrl+shift+esc")), "Key sent: Ctrl+Shift+Esc");
-        assert_eq!(tr.combo("win+space"), "Win+Boşluk");
+        assert_eq!(tr.combo("win+space"), if cfg!(windows) { "Win+Boşluk" } else { "Meta+Boşluk" });
         assert_eq!(en.combo("alt+f4"), "Alt+F4");
         let unknown = ["no", "such", "key"].join(".");
         assert_eq!(en.t(&unknown), unknown);

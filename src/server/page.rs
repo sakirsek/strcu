@@ -36,8 +36,9 @@ pub(super) async fn index(headers: HeaderMap) -> Response {
     let lang = page_lang(&headers);
     let langs: Vec<Value> = i18n::all().iter().map(|l| json!({ "code": l.code, "name": l.name })).collect();
     let boot = format!(
-        r#"{{"lang":{},"auto":{},"langs":{},"dict":{}}}"#,
+        r#"{{"lang":{},"linux":{},"auto":{},"langs":{},"dict":{}}}"#,
         json!(lang.code),
+        cfg!(target_os = "linux"),
         chosen.is_none(),
         Value::from(langs).to_string().replace("</", "<\\/"),
         lang.page_json()

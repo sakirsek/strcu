@@ -986,7 +986,8 @@ const S = {
   // forgotten HD view does not eat mobile data.
   mode: store.get('live', true) ? 'sd' : 'off',
   quick: store.get('quick', false),
-  recent: store.get('recent', ['ctrl+shift+esc', 'win+r', 'ctrl+l']),
+  // To begin with: the system's list of what runs, opening something by name, an address bar
+  recent: store.get('recent', I18N.linux ? ['win+esc', 'alt+f2', 'ctrl+l'] : ['ctrl+shift+esc', 'win+r', 'ctrl+l']),
   aim: null, aimSeq: 0, target: null,
   status: null, me: null, tab: 'screen', fgHwnd: undefined,
   els: null, elKind: 'all',
