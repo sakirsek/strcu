@@ -2,7 +2,7 @@
 
 use std::fs::Metadata;
 use std::os::windows::fs::MetadataExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use windows::Win32::System::Com::CoTaskMemFree;
@@ -40,6 +40,11 @@ pub fn hidden(_name: &str, m: &Metadata) -> bool {
 /// `%ProgramData%\StrCu`, where StrCu keeps its settings (paths.rs).
 pub fn data(key: &str) -> PathBuf {
     PathBuf::from(std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into())).join(key)
+}
+
+/// Makes the folder StrCu keeps its settings in, unless it is there. The service closes it (paths.rs).
+pub fn create(dir: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dir)
 }
 
 /// `%LOCALAPPDATA%\strcu`, where 1.x kept them.

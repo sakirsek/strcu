@@ -266,8 +266,8 @@ mod tests {
         std::fs::write(&path, vec![b'x'; HANDOVER_MAX as usize + 1]).unwrap();
         hand_over(&dir, &entry("now"), true);
         // Started over with the one line, and open to everybody again, as the first file was
-        let dacl = crate::sys::acl::rule_of(&path).unwrap();
-        assert!(dacl.contains("(A;;FR;;;BU)"), "{dacl}");
+        let rule = crate::sys::acl::rule_of(&path).unwrap();
+        assert!(rule.contains(if cfg!(windows) { "(A;;FR;;;BU)" } else { "0644" }), "{rule}");
         assert_eq!(handed_over_in(&dir).len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }

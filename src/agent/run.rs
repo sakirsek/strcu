@@ -10,16 +10,14 @@ use anyhow::{Context, Result, bail};
 use crate::files;
 use crate::frame;
 use crate::i18n::{Msg, Written};
-use crate::sys::agent::{hand_over, keep_to_ourselves, raw_of};
+use crate::sys::agent::{channel, raw_of};
 use crate::sys::{apps, clipboard, icons, token};
 
 use super::{Did, Job, MAX_FRAME};
 
 /// `strcu agent`: the end of stdin is the end of the agent.
 pub fn run() -> Result<()> {
-    keep_to_ourselves();
-    let mut jobs = std::io::stdin().lock();
-    let mut answers = std::io::stdout().lock();
+    let (mut jobs, mut answers) = channel()?;
     let mut mind = Mind::default();
     while let Some(body) = frame::read(&mut jobs, MAX_FRAME)? {
         let answer = match serde_json::from_slice::<Job>(&body) {
@@ -30,7 +28,7 @@ pub fn run() -> Result<()> {
         frame::write(&mut answers, &serde_json::to_vec(&answer)?, MAX_FRAME)?;
         answers.flush()?;
         if let Did::Opened { file, .. } | Did::Made { file, .. } = answer {
-            hand_over(file)?;
+            answers.hand_over(file)?;
         }
     }
     Ok(())

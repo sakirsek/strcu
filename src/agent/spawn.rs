@@ -102,30 +102,23 @@ impl Agent {
     /// An agent started as ourselves, for the tests: the same program and pipes, without another account's
     /// token, which only the computer may ask for (B11 tries that on a real service).
     fn as_ourselves() -> Option<Agent> {
-        use std::process::{Command, Stdio};
-
         // The test runs from target/<profile>/deps; the program itself is one folder up
         let exe = std::env::current_exe().ok()?.parent()?.parent()?.join(format!("strcu{}", std::env::consts::EXE_SUFFIX));
         if !exe.exists() {
             eprintln!("{} is not built: skipping", exe.display());
             return None;
         }
-        let child = Command::new(exe)
-            .arg("agent")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .ok()?;
-        let mut agent = Agent::of(child)?;
+        let mut cmd = std::process::Command::new(exe);
+        cmd.arg("agent");
+        let mut agent = Agent::of(cmd)?;
         let Did::Who { user, .. } = agent.ask(Job::Who).ok()? else { return None };
         agent.user = user;
         Some(agent)
     }
 
     /// Any program on the two pipes, standing in for the agent.
-    pub(super) fn of(child: std::process::Child) -> Option<Agent> {
-        let (process, jobs, answers) = agent::of(child)?;
+    pub(super) fn of(cmd: std::process::Command) -> Option<Agent> {
+        let (process, jobs, answers) = agent::of(cmd)?;
         Agent::new(process, jobs, answers).ok()
     }
 }

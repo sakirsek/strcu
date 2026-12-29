@@ -620,6 +620,7 @@
   "err.own_window": "Bu StrCu'nun kendi penceresi; kapanırsa panel de kapanır",
   "err.no_icon": "Simge yok",
   "err.missing": "{name} gerekli",
+  "err.not_on_linux": "Bu, Linux'ta henüz çalışmıyor",
   "err.no_app": "Bu kimlikte bir uygulama yok",
   "err.no_user": "Windows'ta kimse oturum açmamış. Ekran, klavye ve fare çalışır; uygulamalar, dosyalar ve pano için oturum açılması gerekir.",
   "err.agent_stuck": "Bu çok uzun sürdü ve durduruldu; birazdan tekrar dene",

@@ -369,6 +369,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "not written for Linux yet")]
     fn the_clipboard_is_the_one_the_person_sees() {
         let hand = Hand::new();
         // Whatever is on it belongs to whoever is at the computer: it goes back before anything is checked
@@ -388,6 +389,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "not written for Linux yet")]
     fn an_icon_comes_back_as_a_picture() {
         let hand = Hand::new();
         let exe = std::env::current_exe().unwrap();
@@ -401,19 +403,13 @@ mod tests {
 
     /// A program on the two pipes that reads nothing and answers nothing for half a minute.
     pub(super) fn silent() -> Agent {
-        use std::process::{Command, Stdio};
         let (program, args): (_, &[&str]) = match cfg!(windows) {
             true => ("powershell.exe", &["-NoProfile", "-Command", "Start-Sleep 30"]),
             false => ("sleep", &["30"]),
         };
-        let child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let mut agent = Agent::of(child).unwrap();
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        let mut agent = Agent::of(cmd).unwrap();
         agent.user = "someone".into();
         agent
     }
@@ -476,6 +472,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "not written for Linux yet")]
     fn without_an_agent_the_work_is_done_here() {
         // Tests do not run as the computer, so the hand is the person running them
         let hand = Hand::new();

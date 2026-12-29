@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use super::AppState;
 use super::page::page_lang;
 use crate::i18n::Msg;
-use crate::sys::net;
+use crate::sys::net::{self, Client};
 
 /// Both ends of a connection, and for one from this computer the program that opened it. Worked out once, when
 /// the connection is accepted.
@@ -25,20 +25,11 @@ pub(super) struct Conn {
     client: Option<Client>,
 }
 
-/// The program on this computer that opened a connection.
-#[derive(Clone, Copy, Debug)]
-struct Client {
-    pid: u32,
-    /// Runs in StrCu's Windows session (the same user at this screen)
-    same_session: bool,
-}
-
 impl Connected<axum::serve::IncomingStream<'_, tokio::net::TcpListener>> for Conn {
     fn connect_info(s: axum::serve::IncomingStream<'_, tokio::net::TcpListener>) -> Self {
         let peer = *s.remote_addr();
         let local = s.io().local_addr().unwrap_or(peer);
-        let pid = if peer.ip().is_loopback() { net::client_pid(peer, local) } else { None };
-        Conn { peer, local, client: pid.map(|pid| Client { pid, same_session: net::same_session(pid) }) }
+        Conn { peer, local, client: if peer.ip().is_loopback() { net::client(peer, local) } else { None } }
     }
 }
 
@@ -122,7 +113,7 @@ fn home_host(h: &HeaderMap, pc: &str) -> bool {
 /// this computer's addresses on networks Windows counts as private, `pc` the computer's name.
 fn classify(c: &Conn, h: &HeaderMap, tunnel_pid: u32, private: &[Ipv4Addr], pc: &str) -> std::result::Result<Via, Msg> {
     if c.peer.ip().is_loopback() {
-        if c.client.is_some_and(|cl| cl.pid == tunnel_pid) || via_tunnel(h) {
+        if c.client.is_some_and(|cl| cl.pid == Some(tunnel_pid)) || via_tunnel(h) {
             return Ok(Via::Remote);
         }
         return match c.client {
@@ -197,7 +188,7 @@ mod tests {
         Conn {
             peer: peer.parse().unwrap(),
             local: local.parse().unwrap(),
-            client: client.map(|(pid, same_session)| Client { pid, same_session }),
+            client: client.map(|(pid, same_session)| Client { pid: Some(pid), same_session }),
         }
     }
 

@@ -2,6 +2,7 @@
 //! given, stopped, and the files it opens brought over.
 
 use std::fs::File;
+use std::io::{StdinLock, StdoutLock, Write};
 use std::os::windows::io::{FromRawHandle, IntoRawHandle};
 use std::sync::Mutex;
 
@@ -29,7 +30,7 @@ use crate::i18n::Msg;
 /// Held while the agent, or anything else the worker starts, is being started: the agent's pipe ends are
 /// inheritable until it has them, and a cloudflared started then (std's `Command` hands on every inheritable
 /// handle) would hold the agent's answers open for as long as the tunnel runs.
-pub(crate) static STARTING: Mutex<()> = Mutex::new(());
+pub(super) static STARTING: Mutex<()> = Mutex::new(());
 
 /// The only handles a new process may take with it. Without it, a process started with inheritance takes
 /// every inheritable handle we hold at that moment, another thread's among them.
@@ -219,11 +220,6 @@ pub fn bring(agent: &Process, _answers: &File, theirs: isize) -> Result<isize> {
     Ok(ours.0 as isize)
 }
 
-/// The agent's side of `bring`: nothing to do, as the worker takes the handle out of this process itself.
-pub fn hand_over(_file: isize) -> Result<()> {
-    Ok(())
-}
-
 /// An open file as the number an answer carries it by.
 pub fn raw_of(file: File) -> isize {
     file.into_raw_handle() as isize
@@ -234,10 +230,36 @@ pub fn file_of(handle: isize) -> File {
     unsafe { File::from_raw_handle(handle as *mut _) }
 }
 
+/// The way answers go out of the agent.
+pub struct Answers(StdoutLock<'static>);
+
+impl Write for Answers {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.0.flush()
+    }
+}
+
+impl Answers {
+    /// The agent's side of `bring`: nothing to do, as the worker takes the handle out of this process itself.
+    pub fn hand_over(&mut self, _file: isize) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The agent's own ends: jobs in, answers out.
+pub fn channel() -> Result<(StdinLock<'static>, Answers)> {
+    keep_to_ourselves();
+    Ok((std::io::stdin().lock(), Answers(std::io::stdout().lock())))
+}
+
 /// Our ends of the two pipes come in inheritable. Anything the agent starts with inheritance on (an app, a
 /// file opened as a double-click opens it) would hold them open after the agent is gone, and the worker could
 /// not tell a stuck agent from a slow one.
-pub fn keep_to_ourselves() {
+fn keep_to_ourselves() {
     for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
         if let Ok(h) = unsafe { GetStdHandle(which) } {
             not_inherited(h);
@@ -251,9 +273,11 @@ fn not_inherited(h: HANDLE) {
 
 /// Any program on the two pipes, standing in for the agent.
 #[cfg(test)]
-pub fn of(mut child: std::process::Child) -> Option<(Process, File, File)> {
+pub fn of(mut cmd: std::process::Command) -> Option<(Process, File, File)> {
     use std::os::windows::io::AsRawHandle;
+    use std::process::Stdio;
 
+    let mut child = cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().ok()?;
     let (jobs, answers) = (child.stdin.take()?, child.stdout.take()?);
     let process = Process(HANDLE(child.as_raw_handle()));
     // The process handle is ours from here on, and closed when dropped

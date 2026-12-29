@@ -33,19 +33,26 @@ jsonwebtoken = { version = "11", default-features = false, features = ["rust_cry
 p256 = "0.13"
 # QR code for pairing a phone, drawn in the terminal
 qrcode = { version = "0.14.1", default-features = false }
-# Windows' own TLS (SChannel) for HTTPS; no extra build dependency
+# The system's own TLS for HTTPS (SChannel on Windows, OpenSSL on Linux)
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls"] }
 rpassword = "7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
 tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread", "signal", "sync", "time"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# The system calls the standard library has no name for
+libc = "0.2"
+rustix = { version = "1", features = ["net", "process", "stdio"] }
+
+[target.'cfg(windows)'.dependencies]
 # uiautomation also uses windows 0.62; staying on the same version builds a single copy.
 uiautomation = "0.25"
 # Being a Windows service: the dispatcher Windows talks to, and installing the service (svc.rs)
 windows-service = "0.8.1"
 
-[dependencies.windows]
+[target.'cfg(windows)'.dependencies.windows]
 version = "0.62"
 features = [
     "Win32_Foundation",

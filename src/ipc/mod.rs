@@ -323,7 +323,7 @@ mod tests {
 
     #[test]
     fn the_pipe_is_named_after_the_product() {
-        assert_eq!(path(), format!(r"\\.\pipe\{}", crate::brand::KEY));
+        assert!(path().ends_with(crate::brand::KEY), "{}", path());
         assert!(path().contains("StrCu"));
     }
 

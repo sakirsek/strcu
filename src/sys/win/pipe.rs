@@ -230,6 +230,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_name_on_this_computer() {
+        // Two backslashes, a dot and one more; Windows opens nothing else as a pipe
+        assert_eq!(place("StrCu").replace('\\', "/"), "//./pipe/StrCu");
+    }
+
+    #[test]
     fn the_access_list_holds_the_system_and_whoever_is_signed_in() {
         let sddl = acl();
         assert!(sddl.starts_with("D:"), "{sddl}");

@@ -20,7 +20,7 @@ use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::core::GUID;
 
-use crate::sys::net::HomeAddr;
+use crate::sys::net::{Client, HomeAddr};
 
 /// Private IPv4 addresses of connected adapters that have a gateway (Wi-Fi, Ethernet), with the category
 /// Windows gives each network. Virtual switches (Hyper-V, WSL) have no gateway and are left out.
@@ -135,8 +135,13 @@ pub fn exclusive(s: &impl AsRawSocket) -> std::io::Result<()> {
     }
 }
 
+/// The program that opened a connection from `peer` to this computer's `server` address.
+pub fn client(peer: SocketAddr, server: SocketAddr) -> Option<Client> {
+    client_pid(peer, server).map(|pid| Client { pid: Some(pid), same_session: same_session(pid) })
+}
+
 /// The process that opened a connection from `peer` to this computer's `server` address (IPv4).
-pub fn client_pid(peer: SocketAddr, server: SocketAddr) -> Option<u32> {
+fn client_pid(peer: SocketAddr, server: SocketAddr) -> Option<u32> {
     let (SocketAddr::V4(peer), SocketAddr::V4(server)) = (peer, server) else { return None };
     let mut size = 0u32;
     let mut buf: Vec<u64> = Vec::new();
@@ -179,7 +184,7 @@ pub fn client_pid(peer: SocketAddr, server: SocketAddr) -> Option<u32> {
 }
 
 /// Does the process run in the same Windows session (the same signed-in user at this screen) as StrCu?
-pub fn same_session(pid: u32) -> bool {
+fn same_session(pid: u32) -> bool {
     let (mut theirs, mut ours) = (u32::MAX, u32::MAX - 1);
     let known = unsafe {
         ProcessIdToSessionId(pid, &mut theirs).is_ok() && ProcessIdToSessionId(GetCurrentProcessId(), &mut ours).is_ok()

@@ -219,7 +219,7 @@ pub fn find_token(text: &str) -> Result<(String, String)> {
 /// Finds the token in the given text and saves it. Returns the tunnel id; the token itself is never printed.
 pub fn save_token(text: &str) -> Result<String> {
     let (token, id) = find_token(text)?;
-    std::fs::create_dir_all(config::data_dir())?;
+    sys::folders::create(&config::data_dir())?;
     crate::paths::write_atomic(&token_path(), token.as_bytes()).context(Msg::new("err.token_write"))?;
     Ok(id)
 }
@@ -299,18 +299,14 @@ pub fn spawn_with(token: &str) -> Result<Tunnel> {
     let _held = verified(&exe)?;
     let log = std::fs::File::create(log_path())?;
     METRICS_PORT.store(free_port(crate::brand::METRICS), Ordering::Relaxed);
-    let starting = sys::agent::STARTING.lock().unwrap();
     // Its own updater stays off: StrCu takes a new version only once it has checked it (update.rs)
-    let child = Command::new(&exe)
-        .args(["tunnel", "--no-autoupdate", "--metrics", &metrics(), "run"])
+    let mut cmd = Command::new(&exe);
+    cmd.args(["tunnel", "--no-autoupdate", "--metrics", &metrics(), "run"])
         .env("TUNNEL_TOKEN", token)
         .stdin(Stdio::null())
         .stdout(Stdio::from(log.try_clone()?))
-        .stderr(Stdio::from(log))
-        .spawn()
-        .context(Msg::new("err.cloudflared_start"))?;
-    drop(starting);
-    sys::proc::tie(&child);
+        .stderr(Stdio::from(log));
+    let child = sys::proc::start_tied(cmd).context(Msg::new("err.cloudflared_start"))?;
     Ok(Tunnel { child, ready: false })
 }
 
@@ -414,6 +410,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn the_pinned_cloudflared_is_written_down_whole() {
         assert_eq!(CLOUDFLARED_SHA256.len(), 64);
         assert!(CLOUDFLARED_SHA256.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)), "lower-case hex");
@@ -442,6 +439,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(windows)]
     fn what_passed_cannot_be_changed_while_it_starts() {
         // A real program, copied to a folder of the test's own, standing in for cloudflared
         let dir = temp("held");

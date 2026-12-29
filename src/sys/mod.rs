@@ -3,14 +3,21 @@
 //! What is the same everywhere is in this folder; `os` is the part for the system StrCu is built for (`win/` or
 //! `linux/`), and both offer the same functions under the same names.
 
+// Until the parts that say `not_yet` on Linux are written, some of what is shared is only used on Windows
+#![cfg_attr(target_os = "linux", allow(dead_code))]
+
 #[cfg(windows)]
 #[path = "win/mod.rs"]
+mod os;
+#[cfg(target_os = "linux")]
+#[path = "linux/mod.rs"]
 mod os;
 
 pub mod apps;
 pub mod clock;
 pub mod discover;
 pub mod input;
+pub mod instance;
 pub mod net;
 pub mod ports;
 pub mod power;
@@ -20,7 +27,7 @@ pub mod uia;
 pub mod window;
 
 pub use os::{
-    acl, agent, clipboard, desk, explorer, firewall, folders, icons, init, installer, instance, pipe, proc, sign, token,
+    acl, agent, clipboard, desk, explorer, firewall, folders, icons, init, installer, pipe, proc, sign, token,
 };
 
 use serde::Serialize;

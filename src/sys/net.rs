@@ -26,6 +26,15 @@ pub fn is_home_ip(ip: IpAddr) -> bool {
     }
 }
 
+/// The program on this computer that opened a connection to the panel.
+#[derive(Clone, Copy, Debug)]
+pub struct Client {
+    /// None when it is another account's, which may not be looked into everywhere
+    pub pid: Option<u32>,
+    /// Runs in the session StrCu serves (the same user at this screen)
+    pub same_session: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -42,11 +51,11 @@ mod tests {
     #[test]
     fn finds_the_client_process() {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let client = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
-        let (_conn, peer) = server.accept().unwrap();
-        assert_eq!(peer, client.local_addr().unwrap());
-        let pid = client_pid(peer, server.local_addr().unwrap());
-        assert_eq!(pid, Some(std::process::id()));
-        assert!(same_session(std::process::id()));
+        let conn = std::net::TcpStream::connect(server.local_addr().unwrap()).unwrap();
+        let (_served, peer) = server.accept().unwrap();
+        assert_eq!(peer, conn.local_addr().unwrap());
+        let found = client(peer, server.local_addr().unwrap()).unwrap();
+        assert_eq!(found.pid, Some(std::process::id()));
+        assert!(found.same_session);
     }
 }

@@ -98,7 +98,7 @@ pub fn update(f: impl FnOnce(&mut Config)) -> Result<()> {
 }
 
 pub fn save(cfg: &Config) -> Result<()> {
-    std::fs::create_dir_all(data_dir())?;
+    crate::sys::folders::create(&data_dir())?;
     let text = serde_json::to_string_pretty(cfg)?;
     crate::paths::write_atomic(&path(), text.as_bytes()).context(Msg::new("err.config_write"))
 }

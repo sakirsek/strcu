@@ -4,8 +4,6 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::HSTRING;
 
-use crate::sys::window;
-
 /// Held until StrCu exits; Windows releases it then, even after a crash.
 #[must_use]
 pub struct Instance(#[allow(dead_code)] HANDLE);
@@ -25,12 +23,5 @@ pub fn claim() -> Option<Instance> {
             None
         }
         Ok(h) => Some(Instance(h)),
-    }
-}
-
-/// Brings the running StrCu's window to the front, if it can be found by its title.
-pub fn show_other() {
-    if let Some(w) = window::list().into_iter().find(|w| w.title == window::CONSOLE_TITLE && !w.own) {
-        let _ = window::focus(w.hwnd);
     }
 }

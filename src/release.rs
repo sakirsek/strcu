@@ -485,6 +485,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "linux", ignore = "not written for Linux yet")]
     fn an_installer_that_fails_before_it_speaks_still_says_why() {
         // The way the update starts the installer, with a script that fails before its first line is said, as
         // install.ps1 once did where the computer's account has no desktop

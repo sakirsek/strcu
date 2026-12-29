@@ -18,6 +18,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result};
 
 use crate::sys::acl::{CLOSED, READABLE, owner_of, set_rule, tree};
+use crate::sys::folders;
 use crate::sys::token::{COMPUTER, TRUSTED};
 
 /// The files 1.x kept, settings first, so a half-finished copy still lets people sign in. `cloudflared` and
@@ -27,7 +28,7 @@ const FROM_1X: [&str; 6] =
 
 /// `%ProgramData%\StrCu` (or `StrCuDev` in a development build).
 pub fn data_dir() -> PathBuf {
-    crate::sys::folders::data(crate::brand::KEY)
+    folders::data(crate::brand::KEY)
 }
 
 /// What getting the folder ready came to, kept until the service has a log to write it in (svc.rs).
@@ -76,7 +77,7 @@ pub fn ensure() -> Result<()> {
     if dir.exists() {
         return Ok(());
     }
-    std::fs::create_dir_all(&dir).with_context(|| format!("{}", dir.display()))
+    folders::create(&dir).with_context(|| format!("{}", dir.display()))
 }
 
 /// `how` is for the computer alone: closed by a person, the folder would shut this program out of its own
@@ -87,11 +88,11 @@ fn prepare_in(dir: &Path, old: Option<&Path>, how: Option<Closing>) -> Result<Pr
         if dir.exists() && std::fs::read_dir(dir).is_err() {
             return Ok(Prepared::default());
         }
-        std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))?;
+        folders::create(dir).with_context(|| format!("{}", dir.display()))?;
         return Ok(Prepared { copied: old.map_or(Ok(Vec::new()), |old| migrate(old, dir))?, moved_aside: None });
     };
     let moved_aside = take_over(dir, how)?;
-    std::fs::create_dir_all(dir).with_context(|| format!("{}", dir.display()))?;
+    folders::create(dir).with_context(|| format!("{}", dir.display()))?;
     // Closed before anything is written: a new folder in `%ProgramData%` inherits a rule that lets any user
     // write, and the settings must not sit in it even while they are copied
     set_tree(dir, how)?;
@@ -252,7 +253,7 @@ mod tests {
     #[test]
     fn the_settings_folder_is_not_the_one_the_user_can_write() {
         let dir = data_dir();
-        assert!(dir.ends_with(crate::brand::KEY));
+        assert!(dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case(crate::brand::KEY)), "{}", dir.display());
         assert_ne!(Some(dir), crate::brand::old_data_dir());
     }
 
@@ -439,5 +440,62 @@ mod closed {
 
         set_rule(&dir, "D:P(A;OICI;FA;;;WD)").unwrap();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// The same on Linux, where a test can give things to nobody but itself: it stands in for the computer.
+#[cfg(all(test, target_os = "linux"))]
+mod closed {
+    use super::tests::temp;
+    use super::*;
+    use crate::sys::acl::rule_of;
+    use crate::sys::token::own_sid;
+
+    #[test]
+    fn the_folder_is_taken_over_whole_and_one_file_left_to_read() {
+        let dir = temp("tree");
+        let (inside, file, note) = (dir.join("inside"), dir.join("inside").join("theirs.txt"), dir.join(crate::log::HANDOVER));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::write(&file, "x").unwrap();
+        std::fs::write(&note, "why it did not start").unwrap();
+        for p in [&dir, &inside, &file] {
+            set_rule(p, "0777").unwrap();
+        }
+        let me = own_sid().unwrap();
+        let done = prepare_in(&dir, None, Some(Closing { owner: &me, rule: CLOSED, trusted: &[&me] })).unwrap();
+        assert_eq!(done.moved_aside, None, "it was ours already");
+        for (p, rule) in [(&dir, "0700"), (&inside, "0700"), (&file, "0600"), (&note, "0644")] {
+            assert_eq!(rule_of(p).unwrap(), rule, "{}", p.display());
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_somebody_else_made_is_moved_out_of_the_way() {
+        let dir = temp("squatted");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("planted.txt"), "not ours").unwrap();
+        let me = own_sid().unwrap();
+        let done = prepare_in(&dir, None, Some(Closing { owner: &me, rule: CLOSED, trusted: &[] })).unwrap();
+        let aside = dir.with_file_name(done.moved_aside.expect("it is moved out of the way"));
+        assert_eq!(std::fs::read_to_string(aside.join("planted.txt")).unwrap(), "not ours");
+        assert!(!dir.join("planted.txt").exists(), "the new folder starts out empty");
+        assert_eq!(rule_of(&dir).unwrap(), "0700");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&aside).unwrap();
+    }
+
+    #[test]
+    fn a_link_in_the_folder_changes_nothing_outside_it() {
+        let (dir, outside) = (temp("linked"), temp("outside"));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&outside, "theirs").unwrap();
+        set_rule(&outside, "0640").unwrap();
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        tree(&dir, own_sid().as_deref(), CLOSED).unwrap();
+        assert_eq!(rule_of(&outside).unwrap(), "0640");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_file(&outside).unwrap();
     }
 }

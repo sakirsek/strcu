@@ -659,6 +659,7 @@
   "err.own_window": "This is StrCu's own window; closing it would close the panel too",
   "err.no_icon": "No icon",
   "err.missing": "{name} is required",
+  "err.not_on_linux": "This does not work on Linux yet",
   "err.no_app": "There is no app with this id",
   "err.no_user": "Nobody is signed in to Windows. The screen, the keyboard and the mouse work; apps, files and the clipboard need somebody signed in.",
   "err.agent_stuck": "That took too long and was stopped. Try again in a moment.",

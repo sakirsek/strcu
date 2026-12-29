@@ -5,7 +5,7 @@ use std::fs::File;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
 use std::path::Path;
-use std::process::Child;
+use std::process::{Child, Command};
 use std::sync::OnceLock;
 
 use windows::Win32::Foundation::HANDLE;
@@ -36,9 +36,18 @@ fn job() -> Option<HANDLE> {
     raw.map(|h| HANDLE(h as *mut _))
 }
 
+/// Starts a program that ends when strcu does.
+pub fn start_tied(mut cmd: Command) -> std::io::Result<Child> {
+    let starting = super::agent::STARTING.lock().unwrap();
+    let child = cmd.spawn()?;
+    drop(starting);
+    tie(&child);
+    Ok(child)
+}
+
 /// Ties the process to strcu's lifetime. If this fails the process still runs, it is just only stopped
 /// on Drop.
-pub fn tie(child: &Child) {
+fn tie(child: &Child) {
     if let Some(job) = job() {
         unsafe {
             let _ = AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()));

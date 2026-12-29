@@ -1,0 +1,112 @@
+//! The computer's network addresses, and who opened a connection from this computer.
+
+use std::ffi::CStr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
+
+use crate::sys::net::{Client, HomeAddr};
+
+/// Private IPv4 addresses of connected adapters. None counts as home yet: which networks do is still to be
+/// asked of the firewall, and until then the panel is not offered on any.
+pub fn home_addrs() -> Vec<HomeAddr> {
+    let mut out: Vec<HomeAddr> = Vec::new();
+    // SAFETY: the list is read before it is freed, and an address is read only as the family it says it is
+    unsafe {
+        let mut first = std::ptr::null_mut();
+        if libc::getifaddrs(&mut first) != 0 {
+            return out;
+        }
+        let mut at = first;
+        while let Some(a) = at.as_ref() {
+            at = a.ifa_next;
+            let up = a.ifa_flags & libc::IFF_RUNNING as u32 != 0;
+            if !up || a.ifa_addr.is_null() || i32::from((*a.ifa_addr).sa_family) != libc::AF_INET {
+                continue;
+            }
+            let ip = Ipv4Addr::from(u32::from_be((*a.ifa_addr.cast::<libc::sockaddr_in>()).sin_addr.s_addr));
+            // A cable or a radio has a device behind it; a bridge for containers or a VPN does not
+            let name = CStr::from_ptr(a.ifa_name).to_string_lossy();
+            let real = std::path::Path::new("/sys/class/net").join(&*name).join("device").exists();
+            if real && ip.is_private() && !out.iter().any(|h| h.ip == ip) {
+                out.push(HomeAddr { ip, private: false });
+            }
+        }
+        libc::freeifaddrs(first);
+    }
+    out
+}
+
+/// Nothing to ask for: a port in use here cannot be taken on a narrower address either.
+pub fn exclusive(_s: &impl AsFd) -> std::io::Result<()> {
+    Ok(())
+}
+
+/// The program that opened a connection from `peer` to this computer's `server` address.
+pub fn client(peer: SocketAddr, server: SocketAddr) -> Option<Client> {
+    let table = match peer.is_ipv4() {
+        true => "/proc/net/tcp",
+        false => "/proc/net/tcp6",
+    };
+    let (uid, inode) = owner_in(&std::fs::read_to_string(table).ok()?, peer, server)?;
+    let ours = uid == super::service::console_session() || !super::token::as_computer() && uid == super::token::own_session();
+    Some(Client { pid: holder(inode), same_session: ours })
+}
+
+/// The user and the socket of a connection in the kernel's table. The client's side of it: its own address is the
+/// peer, its remote end is the server.
+fn owner_in(table: &str, peer: SocketAddr, server: SocketAddr) -> Option<(u32, u64)> {
+    let (peer, server) = (written(peer), written(server));
+    table.lines().skip(1).find_map(|line| {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let theirs = f.get(1) == Some(&peer.as_str()) && f.get(2) == Some(&server.as_str());
+        // A connection already closed at their end has no owner any more
+        let inode = f.get(9)?.parse().ok().filter(|i| *i != 0)?;
+        theirs.then_some((f.get(7)?.parse().ok()?, inode))
+    })
+}
+
+/// An address the way the kernel's table has it: each four bytes as one number of this computer's, in hex.
+fn written(a: SocketAddr) -> String {
+    let bytes = match a.ip() {
+        IpAddr::V4(v4) => v4.octets().to_vec(),
+        IpAddr::V6(v6) => v6.octets().to_vec(),
+    };
+    let ip: String =
+        bytes.chunks_exact(4).map(|w| format!("{:08X}", u32::from_ne_bytes(w.try_into().expect("four bytes")))).collect();
+    format!("{ip}:{:04X}", a.port())
+}
+
+/// Which process holds a socket. Only our own account's can be looked into, which is what cloudflared runs as.
+fn holder(inode: u64) -> Option<u32> {
+    let mine = rustix::process::getuid().as_raw();
+    let want = format!("socket:[{inode}]");
+    std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+        let pid = e.file_name().to_str()?.parse().ok()?;
+        if e.metadata().ok()?.uid() != mine {
+            return None;
+        }
+        let mut open = std::fs::read_dir(e.path().join("fd")).ok()?.flatten();
+        open.any(|f| std::fs::read_link(f.path()).is_ok_and(|l| l.as_os_str() == want.as_str())).then_some(pid)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_in_the_kernels_table() {
+        let table = "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n\
+            0: 0100007F:223D 00000000:0000 0A 00000000:00000000 00:00000000 00000000   965        0 11 1 0 100 0 0 10 0\n\
+            1: 0100007F:223D 0100007F:C350 01 00000000:00000000 00:00000000 00000000   965        0 12 1 0 20 4 30 10 -1\n\
+            2: 0100007F:C350 0100007F:223D 01 00000000:00000000 00:00000000 00000000  1000        0 13 1 0 20 4 30 10 -1\n\
+            3: 0100007F:C351 0100007F:223D 06 00000000:00000000 03:00000000 00000000     0        0 0 3 0\n";
+        let at = |peer: &str| owner_in(table, peer.parse().unwrap(), "127.0.0.1:8765".parse().unwrap());
+        // The client's side, not the panel's own
+        assert_eq!(at("127.0.0.1:50000"), Some((1000, 13)));
+        // Closed at their end: nobody's any more
+        assert_eq!(at("127.0.0.1:50001"), None);
+        assert_eq!(at("127.0.0.1:50002"), None);
+    }
+}
