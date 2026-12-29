@@ -67,10 +67,11 @@ are not marked as coming from the internet.
 
 ### Linux
 
-A 64-bit PC (x86-64) with systemd and **KDE Plasma 6.5 or newer on Wayland**. It is developed and tried on Arch
-Linux with Plasma 6.8 and Plasma's own sign-in screen; other distributions and other sign-in screens have not
-been tried yet, and [a report](https://github.com/sakirsek/strcu/issues) of how it goes there is welcome. GNOME,
-other desktops and X11 do not work. In a terminal, as yourself; it asks for your password once:
+A 64-bit PC (x86-64) with systemd, glibc 2.39 or newer and **KDE Plasma 6.5 or newer on Wayland**. It is
+developed and tried on Arch Linux with Plasma 6.8 and Plasma's own sign-in screen; other distributions and other
+sign-in screens have not been tried yet, and [a report](https://github.com/sakirsek/strcu/issues) of how it goes
+there is welcome. GNOME, other desktops and X11 do not work. In a terminal, as yourself; it asks for your
+password once:
 
 ```
 curl -fsSL https://github.com/sakirsek/strcu/releases/latest/download/install.sh | bash
