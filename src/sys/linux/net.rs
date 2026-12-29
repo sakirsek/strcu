@@ -118,8 +118,9 @@ mod tests {
 
     /// Listens the way the panel does.
     fn listen(addr: &str) -> std::io::Result<std::net::TcpListener> {
-        use rustix::net::{AddressFamily, SocketType, bind, listen, socket};
-        let s = socket(AddressFamily::INET, SocketType::STREAM, None)?;
+        use rustix::net::{AddressFamily, SocketFlags, SocketType, bind, listen, socket_with};
+        // Not for the programs other tests start meanwhile: the port would be theirs too, for as long as they run
+        let s = socket_with(AddressFamily::INET, SocketType::STREAM, SocketFlags::CLOEXEC, None)?;
         exclusive(&s)?;
         bind(&s, &addr.parse::<SocketAddr>().unwrap())?;
         listen(&s, 16)?;
