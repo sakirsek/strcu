@@ -138,7 +138,16 @@ mod tests {
         drop(first.accept().unwrap());
         drop(guest);
         drop(first);
-        let again = listen(&everywhere).unwrap();
+        // Programs that other tests start hold it for the instant between the fork and their own beginning, so it is asked
+        // for a little longer than once; what the kernel remembers of a connection would keep it for a minute
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let again = loop {
+            match listen(&everywhere) {
+                Ok(l) => break l,
+                Err(e) if std::time::Instant::now() > until => panic!("{e}"),
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        };
         // Not on a narrower address either, where it would get this computer's own connections
         assert_eq!(listen(&addr.to_string()).unwrap_err().kind(), std::io::ErrorKind::AddrInUse);
         drop(again);
