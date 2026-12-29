@@ -191,6 +191,8 @@ enum DevCmd {
     },
     /// Session lock state
     Lockstate,
+    /// Wait until nobody has touched the mouse or the keyboard for this many seconds (before a try that uses them)
+    Idle { secs: u32 },
     /// Lock the computer
     Lock,
     /// Shut the computer down (open apps close without saving); cancel with --cancel
@@ -397,6 +399,12 @@ async fn dev_cmd(cmd: DevCmd) -> Result<()> {
         }
         DevCmd::At { x, y } => println!("{}", serde_json::to_string(&uia::Scanner::new()?.element_at(x, y)?)?),
         DevCmd::Lockstate => println!("{}", serde_json::to_string(&power::lock_state())?),
+        DevCmd::Idle { secs } => {
+            while input::idle_ms() < secs.saturating_mul(1000) {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            println!("{} ms", input::idle_ms());
+        }
         DevCmd::Lock => power::lock()?,
         DevCmd::Shutdown { cancel: true, .. } => {
             power::cancel_shutdown()?;

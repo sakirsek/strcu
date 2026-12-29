@@ -17,6 +17,8 @@ pub mod icons;
 pub mod input;
 pub mod installer;
 pub mod instance;
+mod keymap;
+mod kwin;
 pub mod net;
 pub mod pipe;
 pub mod ports;

@@ -45,6 +45,13 @@ tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread
 # The system calls the standard library has no name for
 libc = "0.2"
 rustix = { version = "1", features = ["net", "process", "stdio"] }
+# KWin: the screens, the windows, and the mouse and keyboard StrCu works (kwin.rs)
+wayland-backend = "0.3"
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
+wayland-scanner = "0.31"
+# The sign-in service (who is in front, whether the screen is locked) and KDE's power settings
+zbus = "5"
 
 [target.'cfg(windows)'.dependencies]
 # uiautomation also uses windows 0.62; staying on the same version builds a single copy.
@@ -98,6 +105,11 @@ features = [
 [profile.release]
 lto = "thin"
 strip = true
+
+[target.'cfg(target_os = "linux")'.build-dependencies]
+# The one file in C: PipeWire's side of the picture (src/sys/linux/cast.c)
+cc = "1"
+pkg-config = "0.3"
 
 [build-dependencies]
 # The icon and version details in strcu.exe (build.rs); Windows' own resource compiler does the work

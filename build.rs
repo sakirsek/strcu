@@ -22,6 +22,33 @@ fn main() {
     out.push_str("];\n");
     fs::write(Path::new(&env::var("OUT_DIR").unwrap()).join("lang_files.rs"), out).unwrap();
     resources();
+    #[cfg(target_os = "linux")]
+    screencast();
+}
+
+/// The part of the Linux side that is in C, and the system's libraries it uses. Built on Linux for Linux; checking the
+/// Windows code from there leaves it out.
+#[cfg(target_os = "linux")]
+fn screencast() {
+    println!("cargo:rerun-if-changed=src/sys/linux/cast.c");
+    println!("cargo:rerun-if-changed=src/sys/linux/kde.xml");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("linux") {
+        return;
+    }
+    let find = |name: &str, least: &str| pkg_config::Config::new().atleast_version(least).cargo_metadata(false).probe(name);
+    let pipewire = find("libpipewire-0.3", "1.0").expect("PipeWire's headers (libpipewire-0.3-dev on Debian and Ubuntu)");
+    find("xkbcommon", "1.0").expect("xkbcommon's headers (libxkbcommon-dev on Debian and Ubuntu)");
+    cc::Build::new()
+        .file("src/sys/linux/cast.c")
+        // PipeWire's own headers are not held to this project's warnings
+        .flags(pipewire.include_paths.iter().map(|p| format!("-isystem{}", p.display())))
+        .flag("-std=gnu17")
+        .extra_warnings(true)
+        .flag("-Wno-unused-parameter")
+        .flag("-Wno-missing-field-initializers")
+        .compile("cast");
+    // After the part that needs it
+    println!("cargo:rustc-link-lib=pipewire-0.3");
 }
 
 /// Icon (made from icon/strcu.svg by icon/make.py) and version details; the version is Cargo.toml's.
