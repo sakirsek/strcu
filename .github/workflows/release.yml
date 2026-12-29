@@ -1,8 +1,9 @@
-# A release for every v* tag: strcu.exe, its SHA-256 checksum, install.ps1 and the third-party notices. A tag with a hyphen
-# (v1.1.0-rc.1) becomes a pre-release, which `releases/latest` and so install.ps1 skip.
+# A release for every v* tag: the program for Windows (strcu.exe) and for Linux (strcu-linux-x86_64), their SHA-256
+# checksums, install.ps1, install.sh and the third-party notices. A tag with a hyphen (v1.1.0-rc.1) becomes a pre-release,
+# which `releases/latest` and so the installers skip.
 #
 # What comes out of here is installed with the computer's rights, so as little as possible has a hand in it: no action but
-# GitHub's own, each at an exact commit, and nothing cached from other runs. The job that builds may only read; the one that
+# GitHub's own, each at an exact commit, and nothing cached from other runs. The jobs that build may only read; the one that
 # publishes runs nothing from the repository or its dependencies.
 name: Release
 
@@ -44,13 +45,38 @@ jobs:
           Get-Content dist/strcu.exe.sha256
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: dist
+          name: dist-windows
+          path: dist
+          if-no-files-found: error
+          retention-days: 7
+
+  # On an Ubuntu that stays the same: the program runs where the C library is as new as the one here (glibc 2.39) or newer
+  build-linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.94.1 --profile minimal && rustup default 1.94.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libxkbcommon-dev
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - name: Package
+        run: |
+          mkdir dist
+          cp target/release/strcu dist/strcu-linux-x86_64
+          cp install.sh dist/
+          cd dist
+          sha256sum strcu-linux-x86_64 | tee strcu-linux-x86_64.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist-linux
           path: dist
           if-no-files-found: error
           retention-days: 7
 
   publish:
-    needs: build
+    needs: [build, build-linux]
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions:
@@ -58,16 +84,18 @@ jobs:
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: dist
+          pattern: dist-*
+          merge-multiple: true
           path: dist
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          (cd dist && sha256sum --check strcu.exe.sha256)
+          (cd dist && sha256sum --check strcu.exe.sha256 strcu-linux-x86_64.sha256)
           extra=()
           if [[ "$GITHUB_REF_NAME" == *-* ]]; then extra+=(--prerelease); fi
           # The title is "StrCu <tag>" (StrCu v2.0.4). Notes are written later with gh release edit --notes-file, never --title
-          gh release create "$GITHUB_REF_NAME" dist/strcu.exe dist/strcu.exe.sha256 dist/install.ps1 dist/THIRD-PARTY-NOTICES.txt \
+          gh release create "$GITHUB_REF_NAME" dist/strcu.exe dist/strcu.exe.sha256 dist/install.ps1 \
+            dist/strcu-linux-x86_64 dist/strcu-linux-x86_64.sha256 dist/install.sh dist/THIRD-PARTY-NOTICES.txt \
             --verify-tag --title "StrCu $GITHUB_REF_NAME" --generate-notes "${extra[@]}"

@@ -32,6 +32,20 @@ jobs:
       - run: cargo clippy --all-targets --locked --features devbuild -- -D warnings
       - run: cargo test --locked
 
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.94.1 --profile minimal --component clippy && rustup default 1.94.1
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libpipewire-0.3-dev libxkbcommon-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: bash -n install.sh
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all-targets --locked --features devbuild -- -D warnings
+      - run: cargo test --locked
+
   # The panel's script is one file the compiler only embeds: nothing above would notice a mistake in it
   panel:
     runs-on: ubuntu-latest
